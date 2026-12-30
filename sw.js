@@ -1,11 +1,12 @@
 /* مهامي — service worker (offline shell) */
-const CACHE = 'tasks-v3';
+const CACHE = 'tasks-v4';
 const ASSETS = [
   './',
   './index.html',
   './styles.css',
   './app.js',
   './gym.js',
+  './money.js',
   './manifest.webmanifest',
   './icons/icon-192.png',
   './icons/icon-512.png',

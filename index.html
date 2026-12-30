@@ -30,6 +30,7 @@
     </header>
     <div class="week" id="week" role="tablist" aria-label="أيام الأسبوع"></div>
     <div class="mods" id="mods"></div>
+    <div class="money-slot" id="moneySlot"></div>
     <div class="banner-wrap" id="bannerWrap"></div>
     <main class="list" id="list"></main>
   </section>
@@ -60,6 +61,11 @@
   <!-- ===== الجيم ===== -->
   <section class="view" id="v-gym">
     <div class="gym-root" id="gymRoot"></div>
+  </section>
+
+  <!-- ===== المصاريف ===== -->
+  <section class="view" id="v-money">
+    <div class="gym-root" id="moneyRoot"></div>
   </section>
 
   <!-- ===== الإحصائيات ===== -->
@@ -122,9 +128,9 @@
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="4.5" width="17" height="15.5" rx="4"/><path d="M7.6 9.6h6.4M7.6 14.4h4"/><path d="M15.4 14.6l1.3 1.3 2.2-2.4"/></svg>
       <span>المهام</span>
     </button>
-    <button class="tab" data-view="gym">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4.4 9v6M7.4 7.4v9.2M16.6 7.4v9.2M19.6 9v6M7.4 12h9.2"/></svg>
-      <span>الجيم</span>
+    <button class="tab" data-view="money">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="6.2" width="18" height="12.6" rx="3.4"/><path d="M3 10.4h18"/><circle cx="17" cy="14.6" r="1.3"/></svg>
+      <span>المصاريف</span>
     </button>
     <button class="tab" data-view="stats">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3.6" y="12.4" width="4" height="7.6" rx="1.4"/><rect x="10" y="6.4" width="4" height="13.6" rx="1.4"/><rect x="16.4" y="9.6" width="4" height="10.4" rx="1.4"/></svg>
@@ -142,5 +148,6 @@
 
 <script src="app.js"></script>
 <script src="gym.js"></script>
+<script src="money.js"></script>
 </body>
 </html>

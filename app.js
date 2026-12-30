@@ -773,12 +773,33 @@ function openTemplateAdd(){
 }
 
 /* ================= more sheet ================= */
+function openAddChoice(){
+  $panel.innerHTML = '<div class="grab"></div>'
+    + '<div class="shead"><h2>تضيف إيه؟</h2><button type="button" class="x-btn" data-close>إلغاء</button></div>'
+    + '<div class="acts">'
+    + '<button type="button" data-add="task">مهمة<span>مهمة أو عادة</span></button>'
+    + '<button type="button" data-add="expense">مصروف<span>يتسجل في المصاريف</span></button>'
+    + '</div>';
+  $panel.querySelector('.acts').addEventListener('click', function(e){
+    var b = e.target.closest('[data-add]'); if(!b) return;
+    var kind = b.getAttribute('data-add');
+    closeSheet();
+    setTimeout(function(){
+      if(kind === 'expense'){ if(window.MONEY) window.MONEY.add(); }
+      else openAdd(null);
+    }, 170);
+  });
+  openSheet();
+}
+
 function openMore(){
   var rows = [
     ['habits','العادات','تابع سلسلتك اليومية'],
     ['projects','المشاريع','كل مشروع ونسبة إنجازه'],
     ['templates','القوالب','مجموعة مهام بضغطة'],
-    ['archive','البحث والأرشيف','كل حاجة خلصتها أو لسه']
+    ['archive','البحث والأرشيف','كل حاجة خلصتها أو لسه'],
+    ['money','المصاريف','المرتب والالتزامات والتحويش'],
+    ['settings','إعدادات المصاريف','المرتب وهدف التحويش وزرار +']
   ];
   var html = '<div class="grab"></div><div class="shead"><h2>المزيد</h2><button type="button" class="x-btn" data-close>إغلاق</button></div><div class="acts">';
   for(var i=0;i<rows.length;i++){
@@ -790,6 +811,7 @@ function openMore(){
     var b = e.target.closest('[data-go]'); if(!b) return;
     var v = b.getAttribute('data-go');
     closeSheet();
+    if(v === 'settings'){ setTimeout(function(){ if(window.MONEY) window.MONEY.settings(); }, 160); return; }
     setTimeout(function(){ setView(v); }, 160);
   });
   openSheet();
@@ -930,7 +952,10 @@ function renderArchive(){
 
 /* ================= render ================= */
 function renderTasks(){
-  renderHead(); renderWeek(); renderModules(); renderBanner(); renderList();
+  renderHead(); renderWeek(); renderModules();
+  var slot = document.getElementById('moneySlot');
+  if(slot && window.MONEY) slot.innerHTML = window.MONEY.card();
+  renderBanner(); renderList();
 }
 function renderAll(){
   buildDoneSet();
@@ -1621,7 +1646,12 @@ $tabs.addEventListener('click', function(e){
   var b = e.target.closest('[data-view]'); if(!b) return;
   setView(b.getAttribute('data-view'));
 });
-$fab.addEventListener('click', function(){ openAdd(null); });
+$fab.addEventListener('click', function(){
+  var def = (window.MONEY && window.MONEY.defaultAdd) ? window.MONEY.defaultAdd() : 'task';
+  if(def === 'expense'){ window.MONEY.add(); return; }
+  if(def === 'task'){ openAdd(null); return; }
+  openAddChoice();
+});
 document.getElementById('moreBtn').addEventListener('click', openMore);
 document.getElementById('habitAdd').addEventListener('click', function(){ openAdd(null, {habit:true}); });
 document.getElementById('projAdd').addEventListener('click', openProjectAdd);
@@ -1703,11 +1733,11 @@ document.addEventListener('keydown', function(e){ if(e.key === 'Escape' && sheet
 /* ================= views ================= */
 function setView(v){
   view = v;
-  var all = ['tasks','focus','habits','gym','stats','archive','projects','templates'];
+  var all = ['tasks','focus','habits','gym','money','stats','archive','projects','templates'];
   for(var i=0;i<all.length;i++){
     document.getElementById('v-' + all[i]).classList.toggle('on', all[i] === v);
   }
-  var tabView = (v === 'gym') ? 'gym' : (v === 'stats' ? 'stats' : 'tasks');
+  var tabView = (v === 'gym') ? 'gym' : (v === 'money' ? 'money' : (v === 'stats' ? 'stats' : 'tasks'));
   var tabs = $tabs.querySelectorAll('.tab');
   for(var j=0;j<tabs.length;j++) tabs[j].classList.toggle('on', tabs[j].getAttribute('data-view') === tabView);
   if(v === 'focus'){ renderFocus(); if(S.timer && !S.timer.paused) startTick(); }
