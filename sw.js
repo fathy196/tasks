@@ -1,5 +1,5 @@
 /* مهامي — service worker (offline shell) */
-const CACHE = 'tasks-v4';
+const CACHE = 'tasks-v5';
 const ASSETS = [
   './',
   './index.html',
