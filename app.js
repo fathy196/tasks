@@ -1746,6 +1746,7 @@ function setView(v){
   if(v === 'archive') renderArchive();
   if(v === 'projects') renderProjects();
   if(v === 'templates') renderTemplates();
+  document.body.classList.toggle('has-fab', v === 'tasks' || v === 'money');
   document.dispatchEvent(new CustomEvent('viewchange', {detail:{view:v}}));
   var list = document.querySelector('#v-' + v + ' .list');
   if(list) list.scrollTop = 0;
