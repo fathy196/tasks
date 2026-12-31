@@ -1,0 +1,939 @@
+(function(){
+'use strict';
+
+var KEY = 'money.v1';
+var M = null;
+var ui = {view:'expenses', cat:null};
+
+var ARD = ['٠','١','٢','٣','٤','٥','٦','٧','٨','٩'];
+function ar(v){ return String(v).replace(/[0-9]/g, function(d){ return ARD[+d]; }); }
+function p2(n){ return (n<10?'0':'')+n; }
+function esc(s){ return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;'); }
+function uid(){ return 'm'+Date.now().toString(36)+Math.random().toString(36).slice(2,5); }
+function kOf(d){ return d.getFullYear()+'-'+p2(d.getMonth()+1)+'-'+p2(d.getDate()); }
+function monthKey(d){ return d.getFullYear()+'-'+p2(d.getMonth()+1); }
+var MONTHS = ['يناير','فبراير','مارس','أبريل','مايو','يونيو','يوليو','أغسطس','سبتمبر','أكتوبر','نوفمبر','ديسمبر'];
+function num(v){ return ar(Math.round(v).toLocaleString('en-US').replace(/,/g,'٬')); }
+function money(v){ return num(v) + ' ج.م'; }
+function APP(){ return window.APP || {}; }
+function toast(t){ if(APP().showToast) APP().showToast(t, '', null, 2400); }
+
+var CATS = ['أكل','مواصلات','خروج','فواتير','تحويش','جيم','صحة','تاني'];
+var SUGGEST = [
+  [['كشري','مطعم','كافيه','قهوة','غدا','فطار','عشاء','سوبر','بقالة','خضار','لحمة','فراخ'],'أكل'],
+  [['أوبر','كريم','مترو','تاكسي','بنزين','ميكروباص','أتوبيس'],'مواصلات'],
+  [['سينما','قهوة','خروجة','مول','حفلة','بلايستيشن'],'خروج'],
+  [['فاتورة','كهربا','غاز','نت','اشتراك','انترنت','موبايل'],'فواتير'],
+  [['جيم','نادي','تمرين'],'جيم'],
+  [['دوا','صيدلية','دكتور','تحاليل'],'صحة']
+];
+
+function defaults(){
+  return {
+    salary: 0,
+    save: {monthly: 0, goal: 0, saved: 0, deadline: ''},
+    commits: [],
+    recurs: [],
+    expenses: [],
+    defaultAdd: 'ask'
+  };
+}
+function load(){
+  var raw = null;
+  try{ raw = localStorage.getItem(KEY); }catch(e){}
+  if(!raw){ M = defaults(); save(); return; }
+  try{
+    var o = JSON.parse(raw);
+    var d = defaults();
+    M = {
+      salary: (o.salary === 0 || o.salary === '0') ? 0 : (+o.salary || d.salary),
+      save: (function(){
+        var sv = Object.assign({}, d.save, o.save || {});
+        sv.monthly = +sv.monthly || 0;
+        sv.goal = +sv.goal || 0;
+        sv.saved = +sv.saved || 0;
+        return sv;
+      })(),
+      commits: Array.isArray(o.commits) ? o.commits.map(function(c){ return {id:c.id||('c'+Math.random().toString(36).slice(2,6)), name:String(c.name||''), amount:(+c.amount||0), day:(+c.day||1), paidMonth:c.paidMonth||null, jam3eya:!!c.jam3eya, payout:(+c.payout||0), payoutMonth:(c.payoutMonth||''), months:(+c.months||0), receivedAt:(c.receivedAt||null)}; }) : d.commits,
+      recurs: Array.isArray(o.recurs) ? o.recurs.map(normalizeRec).filter(Boolean) : d.recurs,
+      expenses: Array.isArray(o.expenses) ? o.expenses : [],
+      defaultAdd: (o.defaultAdd === 'expense' || o.defaultAdd === 'task') ? o.defaultAdd : 'ask'
+    };
+  }catch(e){ M = defaults(); }
+  runRecurring();
+  save();
+}
+function save(){ try{ localStorage.setItem(KEY, JSON.stringify(M)); }catch(e){} }
+
+/* ---------- recurring expenses ---------- */
+var DAY_SHORT = ['س','ح','ن','ث','ر','خ','ج'];
+function normalizeRec(r){
+  if(!r || typeof r !== 'object') return null;
+  var days = Array.isArray(r.days) ? r.days.map(function(x){ return +x; }).filter(function(x){ return x >= 0 && x <= 6; }) : [];
+  days = days.filter(function(x, i){ return days.indexOf(x) === i; }).sort(function(a, b){ return a - b; });
+  return {
+    id: r.id || ('r' + Math.random().toString(36).slice(2, 7)),
+    name: String(r.name || 'مصروف متكرر'),
+    amount: +r.amount || 0,
+    cat: CATS.indexOf(r.cat) >= 0 ? r.cat : '',
+    days: days.length ? days : [0, 1, 2, 3, 4],
+    startDate: /^\d{4}-\d{2}-\d{2}$/.test(r.startDate || '') ? r.startDate : kOf(new Date()),
+    active: r.active !== false
+  };
+}
+function daysSummary(days){
+  if(!days || !days.length) return 'مفيش أيام';
+  if(days.length === 7) return 'كل يوم';
+  var sorted = days.slice().sort(function(a, b){ return a - b; });
+  var runs = [], run = [sorted[0]];
+  for(var i = 1; i < sorted.length; i++){
+    if(sorted[i] === sorted[i - 1] + 1) run.push(sorted[i]);
+    else { runs.push(run); run = [sorted[i]]; }
+  }
+  runs.push(run);
+  return runs.map(function(g){
+    if(g.length === 1) return DAY_SHORT[g[0]];
+    if(g.length === 2) return DAY_SHORT[g[0]] + ' و' + DAY_SHORT[g[1]];
+    return DAY_SHORT[g[0]] + '–' + DAY_SHORT[g[g.length - 1]];
+  }).join('، ');
+}
+function recLogged(recId, k){
+  for(var i = 0; i < M.expenses.length; i++){
+    var e = M.expenses[i];
+    if(e && e.recId === recId && e.date === k) return e;
+  }
+  return null;
+}
+function runRecurring(){
+  if(!M || !Array.isArray(M.recurs) || !M.recurs.length) return 0;
+  var today = kOf(new Date());
+  var made = 0;
+  M.recurs.forEach(function(r){
+    if(!r || r.active === false || !r.days || !r.days.length) return;
+    var start = r.startDate || today;
+    if(start > today) return;
+    var cur = new Date(start + 'T00:00:00');
+    var end = new Date(today + 'T00:00:00');
+    var guard = 0;
+    while(cur <= end && guard++ < 200){
+      var k = kOf(cur);
+      if(r.days.indexOf(cur.getDay()) >= 0 && !recLogged(r.id, k)){
+        M.expenses.push({id:uid(), amount:+r.amount || 0, cat:r.cat || '', note:r.name || '', date:k,
+          at:new Date(k + 'T12:00:00').getTime(), source:'rec', recId:r.id});
+        made++;
+      }
+      cur.setDate(cur.getDate() + 1);
+    }
+  });
+  if(made) save();
+  return made;
+}
+function openRecSheet(id){
+  var A = APP(); if(!A.openSheet) return;
+  var r = null;
+  for(var i = 0; i < (M.recurs || []).length; i++){ if(M.recurs[i].id === id) r = M.recurs[i]; }
+  var isNew = !r;
+  var catSel = r ? r.cat : '';
+  var days = r ? r.days.slice() : [0, 1, 2, 3, 4];
+  var catChips = '', dayChips = '';
+  for(var c = 0; c < CATS.length; c++){
+    catChips += '<button type="button" class="cat money-cat' + (CATS[c] === catSel ? ' on' : '') + '" data-rcat="' + CATS[c] + '">' + CATS[c] + '</button>';
+  }
+  for(var d = 0; d < 7; d++){
+    dayChips += '<button type="button" class="cat money-cat' + (days.indexOf(d) >= 0 ? ' on' : '') + '" data-rday="' + d + '">' + DAY_SHORT[d] + '</button>';
+  }
+  A.panel.innerHTML = '<div class="grab"></div>'
+    + '<div class="shead"><h2>' + (isNew ? 'مصروف متكرر' : 'المصروف المتكرر') + '</h2><button type="button" class="x-btn" data-close>إلغاء</button></div>'
+    + '<div class="slabel" style="margin-top:0">الاسم</div>'
+    + '<input class="inp" id="rName" type="text" placeholder="مثلاً مواصلات الشغل" value="' + (r ? esc(r.name) : '') + '">'
+    + '<div class="slabel">المبلغ الافتراضي</div>'
+    + '<input class="inp" id="rAmt" type="text" inputmode="decimal" placeholder="المبلغ بالجنيه" value="' + (r && r.amount ? r.amount : '') + '">'
+    + '<div class="slabel">البند</div>'
+    + '<div class="money-cats" id="rCats">' + catChips + '</div>'
+    + '<div class="slabel">الأيام</div>'
+    + '<div class="money-cats" id="rDays">' + dayChips + '</div>'
+    + '<div class="mrow" style="margin-top:14px"><span class="ml">شغال</span><span class="sw"><input type="checkbox" id="rActive"' + ((!r || r.active !== false) ? ' checked' : '') + '><i></i></span></div>'
+    + '<div class="slabel">بيتسجل لوحده في الأيام دي، وبتحسب في الشهر مرة واحدة</div>'
+    + '<button type="button" class="primary" id="rSave">حفظ</button>'
+    + (isNew ? '' : '<button type="button" class="addrow-btn" id="rOneDay">+ سجّل مصروف في يوم معين</button>')
+    + (isNew ? '' : '<button type="button" class="danger" id="rDel">حذف القاعدة</button>');
+  A.panel.querySelector('#rCats').addEventListener('click', function(ev){
+    var b = ev.target.closest('[data-rcat]'); if(!b) return;
+    catSel = b.getAttribute('data-rcat');
+    var all = A.panel.querySelectorAll('#rCats .cat');
+    for(var j = 0; j < all.length; j++) all[j].classList.toggle('on', all[j] === b);
+  });
+  A.panel.querySelector('#rDays').addEventListener('click', function(ev){
+    var b = ev.target.closest('[data-rday]'); if(!b) return;
+    var dv = +b.getAttribute('data-rday');
+    var at = days.indexOf(dv);
+    if(at >= 0){
+      if(days.length === 1){ toast('لازم يوم واحد على الأقل'); return; }
+      days.splice(at, 1); b.classList.remove('on');
+    } else { days.push(dv); b.classList.add('on'); }
+  });
+  A.panel.querySelector('#rSave').addEventListener('click', function(){
+    var nm = A.panel.querySelector('#rName').value.trim();
+    if(!nm){ A.panel.querySelector('#rName').classList.add('shake'); return; }
+    var av = moneyNum(A.panel.querySelector('#rAmt').value);
+    if(!av.ok){ moneyWarn('المبلغ مش مفهوم — اكتب رقم بس'); A.panel.querySelector('#rAmt').classList.add('shake'); return; }
+    if(av.value <= 0){ moneyWarn('المبلغ لازم يكون أكبر من صفر'); return; }
+    var act = A.panel.querySelector('#rActive').checked;
+    days = days.slice().sort(function(a, b){ return a - b; });
+    if(isNew){
+      M.recurs = M.recurs || [];
+      M.recurs.push(normalizeRec({id:'r' + Date.now().toString(36), name:nm, amount:av.value, cat:catSel, days:days,
+        startDate:kOf(new Date()), active:act}));
+    } else {
+      var daysChanged = days.join(',') !== r.days.join(',');
+      r.name = nm; r.amount = av.value; r.cat = catSel; r.days = days; r.active = act;
+      if(daysChanged) r.startDate = kOf(new Date());
+    }
+    runRecurring();
+    save(); A.closeSheet(); render();
+    if(window.APP && window.APP.refresh) window.APP.refresh();
+    toast(isNew ? 'اتضاف المصروف المتكرر' : 'اتحفظ');
+  });
+  if(!isNew){
+    A.panel.querySelector('#rOneDay').addEventListener('click', function(){ openRecDay(r.id); });
+    A.panel.querySelector('#rDel').addEventListener('click', function(){
+      M.recurs = (M.recurs || []).filter(function(x){ return x.id !== r.id; });
+      save(); A.closeSheet(); render();
+      if(window.APP && window.APP.refresh) window.APP.refresh();
+      toast('اتشالت القاعدة، والمصاريف اللي اتسجلت فضلت');
+    });
+  }
+  A.openSheet();
+}
+function openRecDay(recId){
+  var A = APP(); if(!A.openSheet) return;
+  var r = null;
+  for(var i = 0; i < (M.recurs || []).length; i++){ if(M.recurs[i].id === recId) r = M.recurs[i]; }
+  if(!r) return;
+  var today = kOf(new Date());
+  A.panel.innerHTML = '<div class="grab"></div>'
+    + '<div class="shead"><h2>مصروف في يوم معين</h2><button type="button" class="x-btn" data-close>إلغاء</button></div>'
+    + '<div class="slabel" style="margin-top:0">' + esc(r.name) + '</div>'
+    + '<label class="field set"><span id="rdLabel">النهارده</span><input type="date" id="rdDate" value="' + today + '"></label>'
+    + '<div class="slabel">المبلغ في اليوم ده</div>'
+    + '<input class="inp" id="rdAmt" type="text" inputmode="decimal" value="' + (r.amount || '') + '">'
+    + '<button type="button" class="primary" id="rdSave">سجّل</button>';
+  var dEl = A.panel.querySelector('#rdDate');
+  var lab = A.panel.querySelector('#rdLabel');
+  dEl.addEventListener('change', function(){ lab.textContent = dEl.value ? arDateLabel(dEl.value) : 'اختار اليوم'; });
+  A.panel.querySelector('#rdSave').addEventListener('click', function(){
+    var k = dEl.value;
+    if(!/^\d{4}-\d{2}-\d{2}$/.test(k)){ toast('اختار اليوم'); return; }
+    var av = moneyNum(A.panel.querySelector('#rdAmt').value);
+    if(!av.ok || av.value <= 0){ moneyWarn('المبلغ مش مفهوم — اكتب رقم بس'); A.panel.querySelector('#rdAmt').classList.add('shake'); return; }
+    var ex = recLogged(r.id, k);
+    if(ex){ ex.amount = av.value; ex.cat = r.cat || ex.cat; ex.note = r.name; }
+    else {
+      M.expenses.push({id:uid(), amount:av.value, cat:r.cat || '', note:r.name, date:k,
+        at:new Date(k + 'T12:00:00').getTime(), source:'rec', recId:r.id});
+    }
+    save(); A.closeSheet(); render();
+    if(window.APP && window.APP.refresh) window.APP.refresh();
+    toast(ex ? 'اتعدّل مبلغ اليوم ده' : 'اتسجل المصروف');
+  });
+  A.openSheet();
+}
+
+/* ---------- arithmetic ---------- */
+function monthExpenses(){
+  var mk = monthKey(new Date());
+  return M.expenses.filter(function(e){ return (e.date||'').slice(0,7) === mk; });
+}
+function spentMonth(){
+  var s = 0;
+  monthExpenses().forEach(function(e){ s += +e.amount || 0; });
+  return s;
+}
+function spentToday(){
+  var t = kOf(new Date()), s = 0;
+  M.expenses.forEach(function(e){ if(e.date === t) s += +e.amount || 0; });
+  return s;
+}
+function moneyNum(str){
+  var raw = String(str == null ? '' : str).trim();
+  if(!raw) return {ok:false, why:'empty'};
+  var t = asciiDigits(raw)
+    .replace(/[٬,\s]/g, '')
+    .replace(/٫/g, '.')
+    .replace(/(جنيه|جنية|ج\.م|EGP|LE)/gi, '');
+  if(!/^\d+(\.\d{1,2})?$/.test(t)) return {ok:false, why:'format'};
+  var v = parseFloat(t);
+  if(!isFinite(v)) return {ok:false, why:'format'};
+  return {ok:true, value:v};
+}
+function moneyWarn(msg){
+  var A = APP();
+  if(A.showToast) A.showToast(msg, '', null, 3400);
+}
+function arDateLabel(k){
+  var p = String(k).split('-');
+  if(p.length < 3) return '';
+  return ar(p[2]) + ' ' + MONTHS[(+p[1] || 1) - 1] + ' ' + ar(p[0]);
+}
+function moneySanity(){
+  var sal = +M.salary || 0, goal = +M.save.goal || 0, saved = +M.save.saved || 0;
+  if(goal > 0 && sal > 0 && goal > sal * 12) return 'هدف التحويش أكبر من مرتب سنة كاملة، الرقم شكله غلط';
+  if(goal > 0 && saved > goal) return 'المتحوّش أكبر من الهدف، الأرقام شكلها غلط';
+  if(goal <= 0 && (sal > 0 || saved > 0)) return 'هدف التحويش مش متظبط';
+  return '';
+}
+function commitsTotal(){
+  var s = 0;
+  M.commits.forEach(function(c){ if(c.receivedAt) return; s += +c.amount || 0; });
+  return s;
+}
+function spendable(){ return Math.max(0, (+M.salary || 0) - (+M.save.monthly || 0) - commitsTotal()); }
+function remaining(){ return spendable() - spentMonth(); }
+function daysLeft(){
+  var n = new Date();
+  var last = new Date(n.getFullYear(), n.getMonth()+1, 0).getDate();
+  return Math.max(1, last - n.getDate() + 1);
+}
+function perDay(){ return Math.max(0, Math.round(remaining() / daysLeft())); }
+function isPaid(c){ return c.paidMonth === monthKey(new Date()); }
+function monthsBetween(fromKey, toKey){
+  var a = String(fromKey).split('-'), b = String(toKey).split('-');
+  if(a.length < 2 || b.length < 2) return null;
+  return (+b[0] - +a[0]) * 12 + (+b[1] - +a[1]);
+}
+function jamDue(c){
+  if(!c.jam3eya || !c.payoutMonth) return false;
+  var diff = monthsBetween(monthKey(new Date()), c.payoutMonth);
+  return diff !== null && diff <= 0 && !c.receivedAt;
+}
+function jamLeft(c){
+  if(!c.payoutMonth) return null;
+  var diff = monthsBetween(monthKey(new Date()), c.payoutMonth);
+  return diff === null ? null : diff;
+}
+function jamMonthLabel(k){
+  var p = String(k || '').split('-');
+  if(p.length < 2) return '';
+  return MONTHS[(+p[1] || 1) - 1] + ' ' + ar(p[0]);
+}
+function receivedPayouts(){
+  var s = 0;
+  M.commits.forEach(function(c){ if(c.receivedAt) s += +c.payout || 0; });
+  return s;
+}
+function jamLine(c){
+  if(!c.jam3eya) return '';
+  if(c.receivedAt) return 'استلمت ' + num(+c.payout || 0) + ' ج.م' + (c.payoutMonth ? ' في ' + jamMonthLabel(c.payoutMonth) : '');
+  if(!c.payoutMonth && !c.payout) return '';
+  var bits = [];
+  var left = jamLeft(c);
+  if(left !== null && left > 0) bits.push('فاضل ' + ar(left) + (left === 1 ? ' شهر' : ' شهور'));
+  if(left !== null && left <= 0) bits.push('دورك خلاص');
+  if(+c.payout) bits.push('هتقبض ' + num(+c.payout) + (c.payoutMonth ? ' في ' + jamMonthLabel(c.payoutMonth) : ''));
+  return bits.join(' · ');
+}
+function commitsPaidTotal(){
+  var s = 0;
+  M.commits.forEach(function(c){ if(c.receivedAt) return; if(isPaid(c)) s += +c.amount || 0; });
+  return s;
+}
+function dueText(c){
+  var n = new Date();
+  var last = new Date(n.getFullYear(), n.getMonth()+1, 0).getDate();
+  var day = Math.min(+c.day || 1, last);
+  var diff = day - n.getDate();
+  if(diff === 0) return 'النهارده';
+  if(diff > 0) return 'بعد ' + ar(diff) + ' أيام';
+  return 'فات ' + ar(-diff) + ' أيام';
+}
+function taggedSavedPaid(){
+  var s = 0;
+  M.commits.forEach(function(c){ if(c.jam3eya && isPaid(c) && !c.receivedAt) s += +c.amount || 0; });
+  return s;
+}
+function savedThisMonth(){ return (+M.save.monthly || 0) + taggedSavedPaid(); }
+function savedTotal(){ return (+M.save.saved || 0) + savedThisMonth() + receivedPayouts(); }
+function goalPct(){
+  var g = +M.save.goal || 1;
+  return Math.min(100, Math.round(savedTotal() / g * 100));
+}
+function deadlineText(){
+  var d = M.save.deadline;
+  if(!d) return '';
+  var p = String(d).split('-');
+  return 'لحد ' + MONTHS[+p[1]-1] + ' ' + ar(p[0]);
+}
+
+/* ---------- home card ---------- */
+function cardHTML(){
+  if(!M) load();
+  return '<button class="money-card" data-money>'
+    + '<span class="mc-ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">'
+    + '<rect x="3" y="6.2" width="18" height="12.6" rx="3.4"/><path d="M3 10.4h18"/><circle cx="17" cy="14.6" r="1.3"/></svg></span>'
+    + '<div class="mc-r"><div class="k">معاك النهارده</div><div class="v">' + money(perDay()) + '</div></div>'
+    + '<div class="mc-l"><div class="k">صرفت النهارده</div><div class="v">' + num(spentToday()) + '</div></div>'
+    + '</button>';
+}
+
+/* ---------- expenses screen ---------- */
+function catOf(e){ return e.cat || ''; }
+function suggestFor(e){
+  var txt = ((e.note || '') + ' ' + (e.cat || '')).toLowerCase();
+  for(var i=0;i<SUGGEST.length;i++){
+    for(var j=0;j<SUGGEST[i][0].length;j++){
+      if(txt.indexOf(SUGGEST[i][0][j]) >= 0) return SUGGEST[i][1];
+    }
+  }
+  return 'أكل';
+}
+function dayLabel(e){
+  var t = kOf(new Date());
+  var d = e.date || '';
+  var dd = d.split('-');
+  var txt = dd.length === 3 ? (ar(+dd[2]) + ' ' + MONTHS[+dd[1]-1]) : '';
+  return (d === t ? 'النهارده' : txt);
+}
+function render(){
+  var root = document.getElementById('moneyRoot');
+  if(!root) return;
+  if(!M) load();
+  var spent = spentMonth(), sp = spendable(), rem = remaining();
+  var pct = sp ? Math.min(100, Math.round(spent / sp * 100)) : 0;
+  var recent = M.expenses.slice().sort(function(a,b){ return (b.at||0) - (a.at||0); }).slice(0, 6);
+  var html = '<div class="gym-head"><h1>المصاريف</h1><span class="badge">'
+    + MONTHS[new Date().getMonth()] + ' ' + ar(new Date().getFullYear()) + '</span>'
+    + '<button class="paste-pill" data-mpaste>لصق</button>'
+    + '<button class="icon-btn" data-madd aria-label="مصروف جديد"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg></button>'
+    + '<button class="icon-btn back" data-mback aria-label="رجوع"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M9.4 5.6 15.8 12l-6.4 6.4"/></svg></button></div><div class="gym-body">';
+
+  var warn = moneySanity();
+  if(warn) html += '<button type="button" class="money-warn" data-mset>' + warn + ' · اضغط تصحيح</button>';
+
+  html += '<div class="money-hero">'
+    + '<div class="mh-top"><span class="k">فاضل من الشهر</span><span class="v">' + money(rem) + '</span></div>'
+    + '<div class="mh-row"><span>صرفت ' + num(spent) + ' من ' + num(sp) + '</span><span class="today">' + (daysLeft() === 1 ? 'فاضل لك النهارده ' : 'معاك النهارده ') + num(perDay()) + '</span></div>'
+    + '<div class="sbar"><i style="width:' + pct + '%"></i></div>'
+    + '<button type="button" class="mh-line mh-edit" data-mset>المرتب ' + num(M.salary) + ' • تحويش ' + num(M.save.monthly) + ' • التزامات ' + num(commitsTotal()) + ' · تعديل</button>'
+    + '</div>';
+
+  html += '<div class="ghead"><span>التزامات الشهر</span><b>إجمالي ' + num(commitsTotal()) + '</b></div><div class="group">';
+  for(var i=0;i<M.commits.length;i++){
+    var c = M.commits[i], paid = isPaid(c);
+    html += '<div class="row money-row' + (paid ? ' done' : '') + '" data-commit="' + c.id + '">'
+      + '<span class="cb" data-cpaid="' + c.id + '">' + '<svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="3.4" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 12.5l5 5L19.5 6.8"/></svg>' + '</span>'
+      + '<div class="t"><div class="x">' + esc(c.name) + (c.jam3eya ? ' <i class="tag">تحويش</i>' : '') + '</div>'
+      + '<div class="s">' + (c.receivedAt ? 'الجمعية خلصت' : (paid ? 'اتدفع ' + MONTHS[new Date().getMonth()] : dueText(c))) + '</div>'
+      + (jamLine(c) ? '<div class="s jam">' + jamLine(c) + '</div>' : '')
+      + (jamDue(c) ? '<button type="button" class="mini go jam-take" data-jamtake="' + c.id + '">استلمت</button>' : '')
+      + '</div>'
+      + '<span class="m">' + num(c.amount) + '</span></div>';
+  }
+  html += '</div>';
+  html += '<button type="button" class="addrow-btn" data-cedit="new">+ التزام جديد</button>';
+
+  var recs = M.recurs || [];
+  html += '<div class="ghead"><span>مصاريف متكررة</span>' + (recs.length ? '<b>' + ar(recs.length) + '</b>' : '') + '</div>';
+  if(recs.length){
+    html += '<div class="group">';
+    for(var rr = 0; rr < recs.length; rr++){
+      var rg = recs[rr];
+      html += '<div class="row money-row" data-rec="' + rg.id + '">'
+        + '<div class="t"><div class="x">' + esc(rg.name) + '</div>'
+        + '<div class="s">' + daysSummary(rg.days) + ' · ' + (rg.active === false ? 'واقف' : 'بيتسجل لوحده') + '</div></div>'
+        + '<span class="m">' + num(rg.amount) + '</span></div>';
+    }
+    html += '</div>';
+  }
+  html += '<button type="button" class="addrow-btn" data-rcedit="new">+ مصروف متكرر</button>';
+
+  html += '<div class="goal-card" data-goalcard>'
+    + '<div class="gc-top"><span class="k">هدف التحويش</span><span class="v">' + num(savedTotal()) + ' من ' + num(M.save.goal) + '</span></div>'
+    + '<div class="sbar"><i style="width:' + goalPct() + '%"></i></div>'
+    + '<div class="gc-row"><span>باقي ' + money(Math.max(0, (+M.save.goal||0) - savedTotal())) + '</span><span>' + deadlineText() + '</span></div>'
+    + '<div class="gc-break">اتحوش الشهر ده ' + num(savedThisMonth()) + ' = تحويش شهري ' + num(M.save.monthly) + ' + التزامات تحويش ' + num(taggedSavedPaid())
+    + (receivedPayouts() ? ' · جمعيات استلمتها ' + num(receivedPayouts()) : '') + '</div>'
+    + '</div>';
+
+  var mcount = monthExpenses().length;
+  html += '<div class="ghead"><span>آخر المصاريف</span>' + (mcount ? '<b>' + ar(mcount) + '</b>' : '') + '</div>';
+  if(!recent.length){
+    html += '<div class="empty" style="padding:34px 16px"><h3>مفيش مصاريف لسه</h3><p>دوس + وسجّل أول مصروف</p></div>';
+  } else {
+    html += '<div class="group">';
+    for(var j=0;j<recent.length;j++){
+      var e = recent[j], unc = !catOf(e);
+      html += '<div class="row money-row' + (unc ? ' unc' : '') + '" data-exp="' + e.id + '">'
+        + '<div class="t"><div class="x">' + (unc ? 'غير مصنف' : esc(catOf(e))) + (unc ? ' <i class="tag warn">حدد البند</i>' : '') + '</div>'
+        + '<div class="s">' + (e.source === 'bank' ? 'من رسالة البنك · ' : (e.source === 'rec' ? 'متكرر · ' : '')) + dayLabel(e) + (e.note ? ' · ' + esc(e.note) : '') + '</div></div>'
+        + '<span class="m amt">' + num(e.amount) + '</span></div>';
+    }
+    html += '</div>';
+  }
+  html += '<div class="money-note">المصروف بيتسجل لوحده من رسالة البنك، وانت تحدد البند بس.</div>';
+  html += '</div>';
+  root.innerHTML = html;
+}
+
+
+/* ---------- paste a bank message ---------- */
+function asciiDigits(s){
+  var map = {'٠':'0','١':'1','٢':'2','٣':'3','٤':'4','٥':'5','٦':'6','٧':'7','٨':'8','٩':'9','۰':'0','۱':'1','۲':'2','۳':'3','۴':'4','۵':'5','۶':'6','۷':'7','۸':'8','۹':'9'};
+  return String(s).replace(/[٠-٩۰-۹]/g, function(d){ return map[d] || d; });
+}
+var CUR_RE = /(جنيه|جنية|جنيهات|ج\.م|EGP|LE|L\.E|pounds)/i;
+var BAL_RE = /(رصيد|الرصيد|balance|متاح|المتاح|available|remaining|حد الائتمان)/i;
+function suggestCat(text, merchant){
+  var t = String(text || '') + ' ' + String(merchant || '');
+  if(/صيدلي|فارماسي|pharmacy|دواء|معمل|تحاليل|دكتور|عيادة|clinic|hospital/i.test(t)) return 'صحة';
+  if(/uber|أوبر|اوبر|careem|كريم|تاكسي|taxi|مواصلات|مترو|بنزين|وقود|بترول|fuel|petrol|gas station/i.test(t)) return 'مواصلات';
+  if(/مطعم|كافيه|كافي|cafe|coffee|restaurant|أكل|اكل|فود|food|بقالة|سوبر ماركت|market|hyper/i.test(t)) return 'أكل';
+  if(/سينما|cinema|خروج|مول|mall|games|بلايستيشن/i.test(t)) return 'خروج';
+  if(/فاتورة|كهربا|كهرباء|غاز|نت|انترنت|إنترنت|internet|water|مياه|موبايل|phone|اشتراك|subscription/i.test(t)) return 'فواتير';
+  if(/جيم|gym|fitness|رياضة/i.test(t)) return 'جيم';
+  return '';
+}
+function parseBank(raw){
+  var src = String(raw || '');
+  if(!src.trim()) return null;
+  var t = asciiDigits(src).replace(/[٬,]/g, '').replace(/٫/g, '.');
+  var re = /(\d+(?:\.\d{1,2})?)/g, m, cands = [];
+  while((m = re.exec(t))){
+    var val = parseFloat(m[1]);
+    if(!(val > 0)) continue;
+    var before = t.slice(Math.max(0, m.index - 22), m.index);
+    var after = t.slice(m.index + m[0].length, m.index + m[0].length + 22);
+    cands.push({
+      val: val,
+      cur: CUR_RE.test(before) || CUR_RE.test(after),
+      bal: BAL_RE.test(before) || /^\s*(رصيد|balance)/i.test(after),
+      idx: m.index
+    });
+  }
+  if(!cands.length) return null;
+  var pick = null;
+  for(var i=0;i<cands.length;i++){ if(cands[i].cur && !cands[i].bal){ pick = cands[i]; break; } }
+  if(!pick){ for(var j=0;j<cands.length;j++){ if(!cands[j].bal){ pick = cands[j]; break; } } }
+  if(!pick) return null;
+  var note = '';
+  var en = src.match(/\bat\s+([A-Za-z][A-Za-z0-9&'\-.]*(?:\s+[A-Za-z][A-Za-z0-9&'\-.]*){0,3})/i);
+  if(en) note = en[1].replace(/\s+(on|card|with|using)$/i, '').trim();
+  if(!note){
+    var ar = src.match(/(?:لدى|عند|من متجر)\s+([^\d\n،,.]{2,30})/);
+    if(ar) note = ar[1].replace(/\s+/g, ' ').trim();
+    if(!note){
+      var shop = src.match(/(صيدلية|صيدليه|مطعم|كافيه|كافي|محل|متجر|بنزينه|بنزينة)\s+([^\d\n،,.]{2,25})/);
+      if(shop) note = (shop[1] + ' ' + shop[2]).replace(/\s+/g, ' ').trim();
+    }
+    if(note && /^(حسابك|حساب|بطاقتك|بطاقة|محفظتك|رصيد|الرصيد)/.test(note)) note = '';
+  }
+  if(!note && /instapay/i.test(src)) note = 'InstaPay';
+  if(!note && /vodafone\s*cash|فودافون كاش/i.test(src)) note = 'فودافون كاش';
+  if(!note && /(خصم|شراء|سحب|دفع|purchase|payment|debit)/i.test(src)){
+    var w = src.match(/(?:خصم|شراء|سحب|دفع|purchase|payment|debit)[^\d\n]{0,18}/i);
+    if(w) note = '';
+  }
+  return {amount: pick.val, note: note, cat: suggestCat(src, note)};
+}
+function logExpenseFrom(parsed, source){
+  var e = {id:uid(), amount: parsed.amount, cat: parsed.cat || '', note: parsed.note || '', date:kOf(new Date()), at:Date.now(), source: source || 'paste'};
+  M.expenses.push(e);
+  save(); render();
+  if(window.APP && window.APP.refresh) window.APP.refresh();
+  openCategorise(e.id);
+  return e;
+}
+function pasteSheetEmpty(){
+  var A = APP(); if(!A.openSheet) return;
+  A.panel.innerHTML = '<div class="grab"></div>'
+    + '<div class="shead"><h2>لصق مصروف</h2><button type="button" class="x-btn" data-close>إغلاق</button></div>'
+    + '<div class="cat-note" style="margin-top:4px">مفيش مبلغ في الحافظة. انسخ رسالة البنك الأول وبعدين اضغط لصق تاني.</div>'
+    + '<button type="button" class="primary" id="pstManual">اكتبه بإيدك</button>';
+  A.panel.querySelector('#pstManual').addEventListener('click', function(){ A.closeSheet(); setTimeout(openAddExpense, 160); });
+  A.openSheet();
+}
+function logFromText(text){
+  var parsed = parseBank(text);
+  if(!parsed){ pasteSheetEmpty(); return null; }
+  return logExpenseFrom(parsed, 'paste');
+}
+function pasteLog(){
+  if(!(navigator.clipboard && navigator.clipboard.readText)){ pasteSheetEmpty(); return; }
+  navigator.clipboard.readText().then(function(text){
+    logFromText(text);
+  }).catch(function(){ pasteSheetEmpty(); });
+}
+
+
+/* ---------- edit one expense ---------- */
+function openExpenseSheet(id){
+  var A = APP(); if(!A.openSheet) return;
+  var e = null;
+  for(var i=0;i<M.expenses.length;i++){ if(M.expenses[i].id === id) e = M.expenses[i]; }
+  if(!e) return;
+  var chips = '';
+  for(var c=0;c<CATS.length;c++){
+    chips += '<button type="button" class="cat money-cat' + (CATS[c] === (e.cat || '') ? ' on' : '') + '" data-ecat="' + CATS[c] + '">' + CATS[c] + '</button>';
+  }
+  A.panel.innerHTML = '<div class="grab"></div>'
+    + '<div class="shead"><h2>تعديل المصروف</h2><button type="button" class="x-btn" data-close>إلغاء</button></div>'
+    + '<div class="slabel" style="margin-top:0">المبلغ</div>'
+    + '<input class="inp" id="xAmt" type="text" inputmode="decimal" value="' + e.amount + '">'
+    + '<div class="slabel">البند</div>'
+    + '<div class="money-cats" id="xCats">' + chips + '</div>'
+    + '<div class="slabel">ملاحظة</div>'
+    + '<input class="inp" id="xNote" type="text" placeholder="اسم التاجر أو أي تفصيل" value="' + esc(e.note || '') + '">'
+    + '<div class="slabel">التاريخ</div>'
+    + '<label class="field set"><span id="xDlLabel">' + arDateLabel(e.date) + '</span><input type="date" id="xDate" value="' + (e.date || kOf(new Date())) + '"></label>'
+    + '<button type="button" class="primary" id="xSave">حفظ</button>'
+    + '<button type="button" class="danger" id="xDel">حذف المصروف</button>';
+  var cat = e.cat || '';
+  A.panel.querySelector('#xCats').addEventListener('click', function(ev){
+    var b = ev.target.closest('[data-ecat]'); if(!b) return;
+    cat = b.getAttribute('data-ecat');
+    var all = A.panel.querySelectorAll('#xCats .cat');
+    for(var k=0;k<all.length;k++) all[k].classList.toggle('on', all[k] === b);
+  });
+  A.panel.querySelector('#xSave').addEventListener('click', function(){
+    var amt = moneyNum(A.panel.querySelector('#xAmt').value);
+    if(!amt.ok || amt.value <= 0){ A.panel.querySelector('#xAmt').classList.add('shake'); moneyWarn('المبلغ مش مفهوم — اكتب رقم بس'); return; }
+    var note = A.panel.querySelector('#xNote').value.trim();
+    var dt = A.panel.querySelector('#xDate').value || e.date;
+    e.amount = amt.value;
+    e.cat = cat;
+    e.note = note;
+    e.date = dt;
+    save(); A.closeSheet(); render();
+    if(window.APP && window.APP.refresh) window.APP.refresh();
+    toast('اتحفظ المصروف');
+  });
+  A.panel.querySelector('#xDel').addEventListener('click', function(){
+    A.panel.innerHTML = '<div class="grab"></div>'
+      + '<div class="shead"><h2>متأكد؟</h2><button type="button" class="x-btn" data-close>إلغاء</button></div>'
+      + '<div class="cat-note" style="margin-top:2px">هيتشال "' + esc(e.note || catOf(e) || 'المصروف') + '" بمبلغ ' + num(e.amount) + ' ج.م.</div>'
+      + '<button type="button" class="danger" id="xDelYes">أيوه، احذفه</button>'
+      + '<button type="button" class="primary" id="xDelNo">لا، رجّعني</button>';
+    A.panel.querySelector('#xDelYes').addEventListener('click', function(){
+      M.expenses = M.expenses.filter(function(x){ return x.id !== e.id; });
+      save(); A.closeSheet(); render();
+      if(window.APP && window.APP.refresh) window.APP.refresh();
+      toast('اتشال المصروف');
+    });
+    A.panel.querySelector('#xDelNo').addEventListener('click', function(){ openExpenseSheet(id); });
+  });
+  A.openSheet();
+}
+
+/* ---------- sheets ---------- */
+function openCategorise(id){
+  var A = APP(); if(!A.openSheet) return;
+  var e = null;
+  for(var i=0;i<M.expenses.length;i++){ if(M.expenses[i].id === id) e = M.expenses[i]; }
+  if(!e) return;
+  var sug = e.cat || suggestFor(e);
+  var chips = '';
+  for(var c=0;c<CATS.length;c++){
+    var on = CATS[c] === sug;
+    chips += '<button type="button" class="cat money-cat' + (on ? ' on' : '') + '" data-cat="' + CATS[c] + '">' + CATS[c]
+      + (on ? '<i class="sug-tag">مقترح</i>' : '') + '</button>';
+  }
+  A.panel.innerHTML = '<div class="grab"></div>'
+    + '<div class="cat-head"><div class="ch-k">حدد المصروف</div>'
+    + '<div class="ch-v">' + num(e.amount) + ' <span>ج.م</span></div>'
+    + '<div class="ch-s">' + (e.source === 'bank' ? 'وصل من رسالة البنك · ' : '') + (e.note ? esc(e.note) + ' · ' : '') + dayLabel(e) + '</div></div>'
+    + '<div class="slabel">اختار بند</div>'
+    + '<div class="money-cats">' + chips + '</div>'
+    + '<div class="cat-note">دوسة واحدة ويتسجل، مفيش زرار تأكيد</div>';
+  A.panel.querySelector('.money-cats').addEventListener('click', function(ev){
+    var b = ev.target.closest('[data-cat]'); if(!b) return;
+    e.cat = b.getAttribute('data-cat');
+    save(); A.closeSheet(); render();
+    toast('اتسجل في ' + e.cat);
+  });
+  A.openSheet();
+}
+function openAddExpense(){
+  var A = APP(); if(!A.openSheet) return;
+  var chips = '';
+  for(var c=0;c<CATS.length;c++){ chips += '<button type="button" class="cat money-cat" data-cat="' + CATS[c] + '">' + CATS[c] + '</button>'; }
+  A.panel.innerHTML = '<div class="grab"></div>'
+    + '<div class="shead"><h2>مصروف جديد</h2><button type="button" class="x-btn" data-close>إلغاء</button></div>'
+    + '<input class="inp amt-inp" id="eAmt" type="text" inputmode="decimal" placeholder="المبلغ بالجنيه" autocomplete="off">'
+    + '<input class="inp" id="eNote" type="text" placeholder="ملاحظة (اختياري)" autocomplete="off" style="margin-top:9px">'
+    + '<div class="slabel">البند</div>'
+    + '<div class="money-cats" id="eCats">' + chips + '</div>'
+    + '<button type="button" class="primary" id="eSave">سجّل المصروف</button>';
+  var cat = '';
+  A.panel.querySelector('#eCats').addEventListener('click', function(ev){
+    var b = ev.target.closest('[data-cat]'); if(!b) return;
+    cat = b.getAttribute('data-cat');
+    var all = A.panel.querySelectorAll('#eCats .cat');
+    for(var i=0;i<all.length;i++) all[i].classList.toggle('on', all[i] === b);
+  });
+  A.panel.querySelector('#eSave').addEventListener('click', function(){
+    var amt = parseFloat(String(A.panel.querySelector('#eAmt').value).replace(',', '.'));
+    if(!amt){ A.panel.querySelector('#eAmt').classList.add('shake'); return; }
+    var note = A.panel.querySelector('#eNote').value.trim();
+    M.expenses.push({id:uid(), amount:amt, cat:cat, note:note, date:kOf(new Date()), at:Date.now(), source:'manual'});
+    save(); A.closeSheet(); render();
+    if(window.APP && window.APP.refresh) window.APP.refresh();
+    toast('اتسجل المصروف');
+  });
+  A.openSheet();
+  setTimeout(function(){ var el = A.panel.querySelector('#eAmt'); if(el) el.focus(); }, 100);
+}
+
+/* ---------- edit a commitment ---------- */
+function openCommitSheet(id){
+  var A = APP(); if(!A.openSheet) return;
+  var c = null;
+  for(var i=0;i<M.commits.length;i++){ if(M.commits[i].id === id) c = M.commits[i]; }
+  var isNew = !c;
+  var name = c ? c.name : '';
+  var amount = c ? c.amount : '';
+  var day = c ? (c.day || 1) : 1;
+  var jam = c ? !!c.jam3eya : false;
+  var dayOpts = '';
+  for(var d=1;d<=31;d++){ dayOpts += '<option value="' + d + '"' + (d === +day ? ' selected' : '') + '>' + ar(d) + '</option>'; }
+  A.panel.innerHTML = '<div class="grab"></div>'
+    + '<div class="shead"><h2>' + (isNew ? 'التزام جديد' : 'تعديل الالتزام') + '</h2><button type="button" class="x-btn" data-close>إلغاء</button></div>'
+    + '<div class="slabel" style="margin-top:0">الاسم</div>'
+    + '<input class="inp" id="cName" type="text" placeholder="مثلاً إيجار الشقة" value="' + esc(name) + '">'
+    + '<div class="slabel">المبلغ</div>'
+    + '<input class="inp" id="cAmt" type="text" inputmode="decimal" placeholder="المبلغ بالجنيه" value="' + (amount === '' ? '' : amount) + '">'
+    + '<div class="slabel">يوم الاستحقاق في الشهر</div>'
+    + '<div class="mrow"><span class="ml">يوم</span><select id="cDay">' + dayOpts + '</select></div>'
+    + '<div class="mrow"><span class="ml">جمعية (بتتحسب فلوس اتحطت جانباً)</span><span class="sw"><input type="checkbox" id="cJam"' + (jam ? ' checked' : '') + '><i></i></span></div>'
+    + '<div id="cJamBox"' + (jam ? '' : ' hidden') + '>'
+    +   '<div class="slabel">هتقبض كام</div>'
+    +   '<input class="inp" id="cPay" type="text" inputmode="decimal" placeholder="مبلغ القبض (اختياري)" value="' + (c && c.payout ? c.payout : '') + '">'
+    +   '<div class="slabel">شهر القبض</div>'
+    +   '<label class="field set"><span id="cPayLabel">' + (c && c.payoutMonth ? jamMonthLabel(c.payoutMonth) : 'اختار الشهر') + '</span>'
+    +     '<input type="month" id="cPayMonth" value="' + (c && c.payoutMonth ? c.payoutMonth : '') + '"></label>'
+    +   '<div class="slabel">عدد شهور الجمعية</div>'
+    +   '<input class="inp" id="cMonths" type="text" inputmode="numeric" placeholder="مثلاً ١٠ (اختياري)" value="' + (c && c.months ? c.months : '') + '">'
+    + '</div>'
+    + '<button type="button" class="primary" id="cSave">حفظ</button>'
+    + (isNew ? '' : '<button type="button" class="danger" id="cDel">حذف الالتزام</button>');
+  A.panel.querySelector('#cSave').addEventListener('click', function(){
+    var n = A.panel.querySelector('#cName').value.trim();
+    var a = moneyNum(A.panel.querySelector('#cAmt').value);
+    if(!n){ A.panel.querySelector('#cName').classList.add('shake'); return; }
+    if(!a.ok){ A.panel.querySelector('#cAmt').classList.add('shake'); moneyWarn('المبلغ مش مفهوم — اكتب رقم بس'); return; }
+    if(a.value <= 0){ moneyWarn('المبلغ لازم يكون أكبر من صفر'); return; }
+    if(a.value > Math.max(1, +M.salary || 0)){ moneyWarn('المبلغ أكبر من المرتب الشهري — اتأكد منه'); return; }
+    var dy = +A.panel.querySelector('#cDay').value || 1;
+    var jm = A.panel.querySelector('#cJam').checked;
+    var payRaw = A.panel.querySelector('#cPay') ? A.panel.querySelector('#cPay').value : '';
+    var pay = 0;
+    if(String(payRaw).trim()){
+      var pv = moneyNum(payRaw);
+      if(!pv.ok){ moneyWarn('مبلغ القبض مش مفهوم — اكتب رقم بس'); return; }
+      pay = pv.value;
+    }
+    var payMonth = A.panel.querySelector('#cPayMonth') ? A.panel.querySelector('#cPayMonth').value : '';
+    var monthsRaw = A.panel.querySelector('#cMonths') ? A.panel.querySelector('#cMonths').value : '';
+    var monthsN = 0;
+    if(String(monthsRaw).trim()){
+      var mn = moneyNum(monthsRaw);
+      if(!mn.ok || mn.value < 1 || mn.value > 60){ moneyWarn('عدد الشهور لازم رقم من ١ لـ ٦٠'); return; }
+      monthsN = Math.round(mn.value);
+    }
+    if(isNew){
+      M.commits.push({id:'c' + Date.now().toString(36), name:n, amount:a.value, day:dy, paidMonth:null, jam3eya:jm,
+        payout:jm ? pay : 0, payoutMonth:jm ? payMonth : '', months:jm ? monthsN : 0, receivedAt:null});
+    } else {
+      c.name = n; c.amount = a.value; c.day = dy; c.jam3eya = jm;
+      c.payout = jm ? pay : 0;
+      c.payoutMonth = jm ? payMonth : '';
+      c.months = jm ? monthsN : 0;
+      if(!jm) c.receivedAt = null;
+    }
+    save(); A.closeSheet(); render();
+    if(window.APP && window.APP.refresh) window.APP.refresh();
+    toast(isNew ? 'اتضاف الالتزام' : 'اتحفظ الالتزام');
+  });
+  if(!isNew){
+    A.panel.querySelector('#cDel').addEventListener('click', function(){
+      M.commits = M.commits.filter(function(x){ return x.id !== c.id; });
+      save(); A.closeSheet(); render();
+      if(window.APP && window.APP.refresh) window.APP.refresh();
+      toast('اتشال الالتزام');
+    });
+  }
+  A.openSheet();
+}
+
+function openMoneySettings(){
+  var A = APP(); if(!A.openSheet) return;
+  A.panel.innerHTML = '<div class="grab"></div>'
+    + '<div class="shead"><h2>إعدادات المصاريف</h2><button type="button" class="x-btn" data-close>إلغاء</button></div>'
+    + '<div class="slabel" style="margin-top:0">المرتب الشهري</div>'
+    + '<input class="inp" id="mSalary" type="text" inputmode="decimal" value="' + M.salary + '">'
+    + '<div class="slabel">التحويش الشهري</div>'
+    + '<input class="inp" id="mSave" type="text" inputmode="decimal" value="' + M.save.monthly + '">'
+    + '<div class="slabel">هدف التحويش</div>'
+    + '<input class="inp" id="mGoal" type="text" inputmode="decimal" placeholder="مثلاً ٢٠٠٠٠" value="' + M.save.goal + '">'
+    + '<div class="slabel">المتحوّش لحد دلوقتي</div>'
+    + '<input class="inp" id="mSaved" type="text" inputmode="decimal" placeholder="مثلاً ١١٦٠٠" value="' + M.save.saved + '">'
+    + '<div class="slabel">ميعاد الهدف</div>'
+    + '<label class="field set"><span id="mDlLabel">' + (M.save.deadline ? arDateLabel(M.save.deadline) : 'اختار التاريخ') + '</span>'
+    + '<input type="date" id="mDeadline" value="' + (M.save.deadline || '') + '"></label>'
+    + '<div class="slabel">زرار + الافتراضي</div>'
+    + '<div class="reps" id="mDef">'
+    + '<button type="button" class="rep' + (M.defaultAdd==='ask'?' on':'') + '" data-def="ask">اسألني</button>'
+    + '<button type="button" class="rep' + (M.defaultAdd==='task'?' on':'') + '" data-def="task">مهمة</button>'
+    + '<button type="button" class="rep' + (M.defaultAdd==='expense'?' on':'') + '" data-def="expense">مصروف</button>'
+    + '</div>'
+    + '<button type="button" class="primary" id="mSaveBtn">حفظ</button>';
+  var jamBox = A.panel.querySelector('#cJamBox');
+  var jamChk = A.panel.querySelector('#cJam');
+  if(jamChk) jamChk.addEventListener('change', function(){ jamBox.hidden = !jamChk.checked; });
+  var payMonthEl = A.panel.querySelector('#cPayMonth');
+  if(payMonthEl) payMonthEl.addEventListener('change', function(){
+    var lab = A.panel.querySelector('#cPayLabel');
+    if(lab) lab.textContent = payMonthEl.value ? jamMonthLabel(payMonthEl.value) : 'اختار الشهر';
+  });
+  var def = M.defaultAdd;
+  A.panel.querySelector('#mDef').addEventListener('click', function(ev){
+    var b = ev.target.closest('[data-def]'); if(!b) return;
+    def = b.getAttribute('data-def');
+    var all = A.panel.querySelectorAll('#mDef .rep');
+    for(var i=0;i<all.length;i++) all[i].classList.toggle('on', all[i] === b);
+  });
+  A.panel.querySelector('#mSaveBtn').addEventListener('click', function(){
+    var val = function(id){ var el = A.panel.querySelector(id); return el ? el.value : ''; };
+    var q = function(id, cur){
+      var raw = val(id);
+      if(!String(raw).trim()) return {ok:true, value:cur, kept:true};
+      return moneyNum(raw);
+    };
+    var sal = q('#mSalary', +M.salary || 0), mon = q('#mSave', +M.save.monthly || 0);
+    var goal = q('#mGoal', +M.save.goal || 0), saved = q('#mSaved', +M.save.saved || 0);
+    var bad = null;
+    if(!sal.ok || sal.value <= 0) bad = {id:'#mSalary', msg:'المرتب لازم يكون رقم أكبر من صفر'};
+    else if(!mon.ok || mon.value < 0) bad = {id:'#mSave', msg:'التحويش لازم يكون رقم'};
+    else if(!goal.ok || goal.value <= 0) bad = {id:'#mGoal', msg:'هدف التحويش لازم يكون رقم أكبر من صفر'};
+    else if(!saved.ok || saved.value < 0) bad = {id:'#mSaved', msg:'المتحوّش لازم يكون رقم'};
+    else if(goal.value > sal.value * 12) bad = {id:'#mGoal', msg:'هدف أكبر من مرتب سنة كاملة — اتأكد من الرقم'};
+    else if(saved.value > goal.value) bad = {id:'#mSaved', msg:'المتحوّش أكبر من الهدف نفسه — اتأكد'};
+    else if(mon.value > sal.value) bad = {id:'#mSave', msg:'التحويش أكبر من المرتب — اتأكد'};
+    if(bad){
+      var el = A.panel.querySelector(bad.id);
+      if(el){ el.classList.add('shake'); el.focus(); }
+      moneyWarn(bad.msg);
+      return;
+    }
+    M.salary = sal.value;
+    M.save.monthly = mon.value;
+    M.save.goal = goal.value;
+    M.save.saved = saved.value;
+    var dl = A.panel.querySelector('#mDeadline');
+    if(dl && dl.value) M.save.deadline = dl.value;
+    M.defaultAdd = def;
+    save(); A.closeSheet(); render();
+    if(window.APP && window.APP.refresh) window.APP.refresh();
+    toast('اتحفظ');
+  });
+  A.openSheet();
+}
+
+/* ---------- bank capture from query params ---------- */
+function capture(){
+  var q;
+  try{ q = new URLSearchParams(location.search); }catch(e){ return; }
+  var amt = parseFloat(String(q.get('amount') || '').replace(',', '.'));
+  if(!amt || isNaN(amt)) return;
+  var note = (q.get('note') || '').slice(0, 120);
+  var date = q.get('date') || kOf(new Date());
+  if(!/^\d{4}-\d{2}-\d{2}$/.test(date)) date = kOf(new Date());
+  var last = M.expenses[M.expenses.length-1];
+  if(last && last.source === 'bank' && last.amount === amt && last.note === note && last.date === date){
+    /* same capture reloaded: do not duplicate */
+  } else {
+    M.expenses.push({id:uid(), amount:amt, cat:'', note:note, date:date, at:Date.now(), source:'bank'});
+    save();
+    try{ history.replaceState(null, '', location.pathname); }catch(e){}
+  }
+}
+
+/* ---------- events ---------- */
+document.addEventListener('click', function(e){
+  var b;
+  if((b = e.target.closest('[data-money]'))){ if(window.APP && window.APP.setView) window.APP.setView('money'); return; }
+  if((b = e.target.closest('[data-cpaid]'))){
+    var c = null;
+    for(var i=0;i<M.commits.length;i++){ if(M.commits[i].id === b.getAttribute('data-cpaid')) c = M.commits[i]; }
+    if(!c) return;
+    c.paidMonth = isPaid(c) ? null : monthKey(new Date());
+    save(); render();
+    if(navigator.vibrate){ try{ navigator.vibrate(8); }catch(err){} }
+    return;
+  }
+  if((b = e.target.closest('[data-commit]'))){ openCommitSheet(b.getAttribute('data-commit')); return; }
+  if((b = e.target.closest('[data-cedit]'))){ openCommitSheet(b.getAttribute('data-cedit')); return; }
+  if((b = e.target.closest('[data-rcedit]'))){ openRecSheet(b.getAttribute('data-rcedit')); return; }
+  if((b = e.target.closest('[data-rec]'))){ openRecSheet(b.getAttribute('data-rec')); return; }
+  if((b = e.target.closest('[data-jamtake]'))){
+    for(var j=0;j<M.commits.length;j++){
+      if(M.commits[j].id === b.getAttribute('data-jamtake')){
+        M.commits[j].receivedAt = Date.now();
+        M.commits[j].paidMonth = null;
+      }
+    }
+    save(); render();
+    if(window.APP && window.APP.refresh) window.APP.refresh();
+    toast('مبروك، القبض اتسجل');
+    return;
+  }
+  if(e.target.closest('[data-goalcard]') || e.target.closest('[data-mset]')){ openMoneySettings(); return; }
+  if(e.target.closest('[data-madd]')){ openAddExpense(); return; }
+  if(e.target.closest('[data-mpaste]')){ pasteLog(); return; }
+  if((b = e.target.closest('[data-exp]'))){
+    var exId = b.getAttribute('data-exp');
+    var exObj = null;
+    for(var q2=0;q2<M.expenses.length;q2++){ if(M.expenses[q2].id === exId) exObj = M.expenses[q2]; }
+    if(exObj && catOf(exObj)) openExpenseSheet(exId);
+    else openCategorise(exId);
+    return;
+  }
+});
+document.addEventListener('viewchange', function(e){
+  var v = e.detail && e.detail.view;
+  if(v === 'money'){ if(!M) load(); render(); }
+});
+
+window.MONEY = {
+  load: load,
+  openExpense: function(id){ openExpenseSheet(id); },
+  card: function(){ if(!M) load(); return cardHTML(); },
+  reload: function(){ load(); render(); },
+  add: openAddExpense,
+  runRecurring: runRecurring,
+  recurring: function(){ return runRecurring(); },
+  settings: openMoneySettings,
+  defaultAdd: function(){ return M ? M.defaultAdd : 'task'; },
+  paste: pasteLog,
+  parse: parseBank,
+  logText: logFromText,
+  dueJam: function(){
+    if(!M) load();
+    var out = [];
+    M.commits.forEach(function(c){ if(jamDue(c)) out.push({id:c.id, name:c.name, payout:+c.payout || 0, month:c.payoutMonth}); });
+    return out;
+  },
+  takeJam: function(id){
+    if(!M) load();
+    for(var i=0;i<M.commits.length;i++){
+      if(M.commits[i].id === id){ M.commits[i].receivedAt = Date.now(); M.commits[i].paidMonth = null; }
+    }
+    save(); render();
+    if(window.APP && window.APP.refresh) window.APP.refresh();
+  },
+  capture: capture
+};
+
+load();
+capture();
+if(document.getElementById('moneyRoot')) render();
+if(window.APP && window.APP.refresh) window.APP.refresh();
+})();
