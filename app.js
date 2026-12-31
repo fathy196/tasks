@@ -41,6 +41,60 @@ function esc(s){
 }
 function uid(){ return 't'+Date.now().toString(36)+Math.random().toString(36).slice(2,6); }
 
+/* ================= quick add (Arabic text → date/time) ================= */
+var AR_DIG = {'٠':'0','١':'1','٢':'2','٣':'3','٤':'4','٥':'5','٦':'6','٧':'7','٨':'8','٩':'9','۰':'0','۱':'1','۲':'2','۳':'3','۴':'4','۵':'5','۶':'6','۷':'7','۸':'8','۹':'9'};
+function toAsciiDigits(s){ return String(s).replace(/[٠-٩۰-۹]/g, function(d){ return AR_DIG[d] || d; }); }
+var QW = [
+  {re:/\bبعد\s+بكرة\b/, off:2},
+  {re:/\bبكرة\b/, off:1},
+  {re:/\b(النهاردة|النهارده|اليوم)\b/, off:0}
+];
+var QWD = [['السبت',0],['الاحد',1],['الأحد',1],['الاتنين',2],['الاثنين',2],['الثلاثاء',3],['الثلاث',3],['الاربعاء',4],['الأربعاء',4],['الاربع',4],['الأربع',4],['الخميس',5],['الجمعة',6],['الجمعه',6]];
+function periodHour(h, per){
+  if(!per) return h;
+  if(/الصبح|صباح/.test(per)) return h === 12 ? 0 : h;
+  if(/الفجر/.test(per)) return h === 12 ? 0 : h;
+  if(/الظهر|الضهر/.test(per)) return h === 12 ? 12 : (h < 12 ? h + 12 : h);
+  if(/العصر|المغرب|بالليل|الليل|المسا|المساء/.test(per)) return h === 12 ? 12 : (h < 12 ? h + 12 : h);
+  return h;
+}
+function parseQuick(raw){
+  var toks = toAsciiDigits(String(raw||'')).replace(/[،,]/g,' ').replace(/\s+/g,' ').trim().split(' ');
+  var date=null, time=null, hit=false, keep=[];
+  var DAY={ 'النهاردة':0,'النهارده':0,'اليوم':0,'بكرة':1,'بكره':1 };
+  var WDNAME={ 'السبت':0,'الاحد':1,'الأحد':1,'الاتنين':2,'الاثنين':2,'الثلاثاء':3,'الثلاث':3,'الاربعاء':4,'الأربعاء':4,'الاربع':4,'الأربع':4,'الخميس':5,'الجمعة':6,'الجمعه':6 };
+  var PER=/^(الصبح|صباحا|صباحاً|الفجر|الظهر|الضهر|العصر|المغرب|بالليل|الليل|المسا|المساء)$/;
+  for(var i=0;i<toks.length;i++){
+    var tk = toks[i];
+    if(!tk) continue;
+    if(tk === 'بعد' && toks[i+1] === 'بكرة'){ date = kOf(addD(midnight(new Date()),2)); hit = true; i++; continue; }
+    if(DAY.hasOwnProperty(tk)){ date = kOf(addD(midnight(new Date()), DAY[tk])); hit = true; continue; }
+    if(WDNAME.hasOwnProperty(tk)){
+      var today = midnight(new Date());
+      var diff = (WDNAME[tk] - wdIndex(today) + 7) % 7;
+      date = kOf(addD(today, diff)); hit = true; continue;
+    }
+    var mt = tk.match(/^(\d{1,2})(?::(\d{2}))?$/);
+    var hasSaa = (i > 0 && toks[i-1] === 'الساعة');
+    if(mt){
+      var nxt = toks[i+1] || '';
+      var per = PER.test(nxt) ? nxt : null;
+      if(mt[2] || per || hasSaa){
+        var h = +mt[1], mi = mt[2] ? +mt[2] : 0;
+        if(h <= 23 && mi <= 59){
+          time = p2(periodHour(h, per)) + ':' + p2(mi);
+          hit = true;
+          if(per) i++;
+          if(hasSaa && keep.length && keep[keep.length-1] === 'الساعة') keep.pop();
+          continue;
+        }
+      }
+    }
+    keep.push(tk);
+  }
+  return {title:keep.join(' ').trim(), date:date, time:time, hit:hit};
+}
+
 /* ================= state ================= */
 var KEY = 'tasks.v2', OLDKEY = 'tasks.v1';
 var S = {tasks:[], log:[], projects:[], templates:[], focusLog:[], settings:{lastCat:'work', lastSummary:null, reviewDone:null, weekGoal:{type:'tasks', value:10}, dur:25}, timer:null};
@@ -66,7 +120,8 @@ function load(){
             id:t.id, title:t.title, cat:CATS[t.cat]?t.cat:'work', time:t.time||null,
             repeat:t.repeat||null, date:t.date, habit:!!t.habit,
             start:t.start||t.date, createdAt:t.createdAt||Date.now(), best:t.best||0,
-            sub:Array.isArray(t.sub)?t.sub:[], projectId:t.projectId||null
+            sub:Array.isArray(t.sub)?t.sub:[], projectId:t.projectId||null,
+            habitMode:t.habitMode||null, perWeek:t.perWeek||3
           };
         });
         S.log = Array.isArray(o.log) ? o.log.filter(validLog) : [];
@@ -116,7 +171,7 @@ function projectStats(pid){
 function logKey(tid,date){ return tid+'|'+date; }
 function buildDoneSet(){
   doneSet = {};
-  for(var i=0;i<S.log.length;i++) doneSet[logKey(S.log[i].tid, S.log[i].date)] = true;
+  for(var i=0;i<S.log.length;i++){ if(S.log[i].slip) continue; doneSet[logKey(S.log[i].tid, S.log[i].date)] = true; }
 }
 function isDone(tid,date){ return !!doneSet[logKey(tid,date)]; }
 function logAt(tid,date){
@@ -136,6 +191,7 @@ function repLabel(r){
     if(!ds.length) return 'كل يوم';
     return 'أيام '+ds.map(function(i){ return DAY1[i]; }).join(' ');
   }
+  if(r.type==='after') return 'كل ' + ar(r.n || 1) + ' يوم بعد ما تخلص';
   if(r.type==='monthly') return 'كل شهر يوم '+ar(r.dom||1);
   return '';
 }
@@ -145,6 +201,7 @@ function isScheduled(t,key){
   var d = dOf(key), r = t.repeat;
   if(r.type==='daily') return true;
   if(r.type==='every') return t.date === key;
+  if(r.type==='after') return t.date === key;
   if(r.type==='weekly') return (r.days||[]).indexOf(wdIndex(d)) >= 0;
   if(r.type==='monthly'){
     var dom = r.dom || 1;
@@ -157,6 +214,7 @@ function nextOccur(t, fromKey){
   var d = dOf(fromKey), i, x;
   if(r.type==='daily') return kOf(addD(d,1));
   if(r.type==='every') return kOf(addD(d, Math.max(1, r.n || 2)));
+  if(r.type==='after') return kOf(addD(d, Math.max(1, r.n || 1)));
   if(r.type==='weekly'){
     var ds = (r.days && r.days.length) ? r.days : [wdIndex(d)];
     for(i=1;i<=14;i++){ x = addD(d,i); if(ds.indexOf(wdIndex(x))>=0) return kOf(x); }
@@ -298,6 +356,7 @@ var $focusList = document.getElementById('focusList');
 var $focusSub = document.getElementById('focusSub');
 var $habitList = document.getElementById('habitList');
 var $habitSub = document.getElementById('habitSub');
+var $setList = document.getElementById('setList');
 var $statsList = document.getElementById('statsList');
 var $archList = document.getElementById('archList');
 var $archInput = document.getElementById('archInput');
@@ -530,7 +589,15 @@ function focusItems(){
     if(at !== bt) return at < bt ? -1 : 1;
     return (a.t.createdAt||0) - (b.t.createdAt||0);
   });
-  return items.slice(0,3);
+  var top = items.slice(0,3);
+  if(S.timer){
+    var has = false;
+    for(var k=0;k<top.length;k++){ if(top[k].t.id === S.timer.tid) has = true; }
+    if(!has){
+      for(var j=0;j<items.length;j++){ if(items[j].t.id === S.timer.tid){ top.unshift(items[j]); break; } }
+    }
+  }
+  return top;
 }
 function timerFor(t, date){
   return (S.timer && S.timer.tid === t.id && S.timer.date === date) ? S.timer : null;
@@ -584,6 +651,39 @@ function renderFocus(){
 function habitTasks(){
   return S.tasks.filter(function(t){ return t.habit; });
 }
+function habitModeOf(t){ return t.habitMode || 'daily'; }
+function habitWeekCount(t, wsK){
+  var n = 0;
+  for(var d=0;d<7;d++){ if(isDone(t.id, kOf(addD(dOf(wsK), d)))) n++; }
+  return n;
+}
+function habitWeekStreak(t){
+  var target = Math.max(1, t.perWeek || 3);
+  var ws = weekStart(new Date()), n = 0;
+  var thisWeek = habitWeekCount(t, kOf(ws));
+  var startOffset = thisWeek >= target ? 0 : 1;
+  for(var w=startOffset;w<60;w++){
+    var k = kOf(addD(ws, -7*w));
+    if(habitWeekCount(t, k) >= target) n++;
+    else break;
+  }
+  return n;
+}
+function lastSlip(t){
+  var last = null;
+  for(var i=0;i<S.log.length;i++){
+    var e = S.log[i];
+    if(e.tid !== t.id || !e.slip) continue;
+    if(!last || e.date > last) last = e.date;
+  }
+  return last;
+}
+function quitStreak(t){
+  var last = lastSlip(t);
+  var from = last ? dOf(last) : dOf(t.start || t.date);
+  var days = Math.round((midnight(new Date()) - midnight(from)) / 864e5);
+  return Math.max(0, days);
+}
 function renderHabits(){
   var hs = habitTasks();
   $habitSub.textContent = hs.length ? ar(hs.length) + ' عادات' : '';
@@ -595,25 +695,50 @@ function renderHabits(){
   var html = '';
   for(var i=0;i<hs.length;i++){
     var t = hs[i], c = CATS[t.cat] || CATS.work;
+    var mode = habitModeOf(t);
     var done = isDone(t.id, tk);
-    var st = streakOf(t);
-    var best = Math.max(t.best||0, st);
-    html += '<div class="habit' + (done?' done':'') + '" data-habit="' + t.id + '" style="--c:' + c.color + ';--tint:' + c.tint + '">'
+    var slipToday = false;
+    if(mode === 'quit'){
+      for(var q=0;q<S.log.length;q++){ if(S.log[q].tid===t.id && S.log[q].date===tk && S.log[q].slip) slipToday = true; }
+    }
+    var st = 0, meta = '', badge = '', badgeLbl = '';
+    if(mode === 'quit'){
+      st = quitStreak(t);
+      meta = 'بتوقفها · ' + (lastSlip(t) ? 'آخر مرة وقعت ' + fullDateLabel(lastSlip(t)) : 'مفيش ولا يوم وقعت');
+      badgeLbl = 'يوم نضيف';
+    } else if(mode === 'week'){
+      var target = Math.max(1, t.perWeek || 3);
+      var cnt = habitWeekCount(t, kOf(ws));
+      st = habitWeekStreak(t);
+      meta = ar(cnt) + ' من ' + ar(target) + ' الأسبوع ده' + (cnt >= target ? ' · هدف الأسبوع خلص' : '');
+      badgeLbl = 'أسبوع';
+    } else {
+      st = streakOf(t);
+      meta = repLabel(t.repeat) + ' · أطول سلسلة ' + ar(Math.max(t.best||0, st));
+      badgeLbl = 'يوم';
+    }
+    var cls = 'habit' + (done?' done':'') + (mode === 'quit' ? ' quit' : '');
+    html += '<div class="' + cls + '" data-habit="' + t.id + '" style="--c:' + c.color + ';--tint:' + c.tint + '">'
       + '<div class="hrow">'
-      + '<button class="hcheck" data-hcheck="' + t.id + '" aria-label="خلصت النهارده">' + TICK + '</button>'
+      + '<button class="hcheck' + (slipToday ? ' slip' : '') + '" data-hcheck="' + t.id + '" aria-label="' + (mode==='quit' ? 'وقعت النهارده' : 'خلصت النهارده') + '">' + (mode==='quit' ? '<b>×</b>' : TICK) + '</button>'
       + '<div class="ht"><div class="hn">' + esc(t.title) + '</div>'
-      + '<div class="hm">' + repLabel(t.repeat) + ' · أطول سلسلة ' + ar(best) + '</div></div>'
-      + '<div class="streak"><b>' + ar(st) + '</b><span>' + (st===1?'يوم':'أيام') + '</span></div>'
+      + '<div class="hm">' + meta + '</div></div>'
+      + '<div class="streak"><b>' + ar(st) + '</b><span>' + badgeLbl + '</span></div>'
       + '</div><div class="hweek">';
     for(var d=0;d<7;d++){
       var k = kOf(addD(ws,d));
       var sched = isScheduled(t,k);
       var ddone = isDone(t.id,k);
-      var cls = 'hd';
-      if(ddone) cls += ' yes';
-      else if(sched && k < tk) cls += ' miss';
-      if(k === tk) cls += ' today';
-      html += '<div class="' + cls + '" title="' + WD[d] + '"><b>' + DAY1[d] + '</b><i></i></div>';
+      var dslip = false;
+      for(var q2=0;q2<S.log.length;q2++){ if(S.log[q2].tid===t.id && S.log[q2].date===k && S.log[q2].slip) dslip = true; }
+      var cls2 = 'hd';
+      if(mode === 'quit'){
+        if(dslip) cls2 += ' miss';
+        else if(k < tk) cls2 += ' yes';
+      } else if(ddone) cls2 += ' yes';
+      else if(sched && k < tk) cls2 += ' miss';
+      if(k === tk) cls2 += ' today';
+      html += '<div class="' + cls2 + '" title="' + WD[d] + '"><b>' + DAY1[d] + '</b><i></i></div>';
     }
     html += '</div></div>';
   }
@@ -639,6 +764,26 @@ function focusSessionsToday(){
   var tk = todayK(), n = 0;
   for(var i=0;i<S.focusLog.length;i++){ if(kOf(new Date(S.focusLog[i].at)) === tk) n++; }
   return n;
+}
+function focusByProject(){
+  var from = Date.now() - 30*864e5;
+  var map = {}, order = [];
+  for(var i=0;i<S.focusLog.length;i++){
+    var f = S.focusLog[i];
+    if((f.at||0) < from) continue;
+    var pid = '';
+    var t = f.tid ? findTask(f.tid) : null;
+    if(t && t.projectId) pid = t.projectId;
+    if(!(pid in map)){ map[pid] = 0; order.push(pid); }
+    map[pid] += (f.mins || 0);
+  }
+  order.sort(function(a,b){ return map[b] - map[a]; });
+  var rows = [];
+  for(var j=0;j<order.length;j++){
+    var p = order[j] ? findProject(order[j]) : null;
+    rows.push({name:p ? p.name : 'بدون مشروع', mins:Math.round(map[order[j]])});
+  }
+  return rows;
 }
 function renderStats(){
   var st = statsData();
@@ -677,8 +822,22 @@ function renderStats(){
     + '<div class="two">'
     +   '<div class="k"><b>' + ar(focusSessionsToday()) + '</b><span>جلسات تركيز النهارده</span></div>'
     +   '<div class="k"><b>' + ar(Math.round(weekFocusMinutes())) + '</b><span>دقيقة تركيز الأسبوع</span></div>'
-    + '</div>';
+    + '</div>'
+    + projectFocusHTML();
   $statsList.innerHTML = html;
+}
+function projectFocusHTML(){
+  var rows = focusByProject();
+  if(!rows.length) return '';
+  var max = 1;
+  for(var i=0;i<rows.length;i++) max = Math.max(max, rows[i].mins);
+  var h = '<div class="big-card"><div class="big-lbl" style="margin-top:0">التركيز حسب المشروع</div><div class="stat-note" style="margin-top:2px">آخر ٣٠ يوم</div>';
+  for(var j=0;j<rows.length;j++){
+    h += '<div class="pf-row"><div class="pf-top"><span>' + esc(rows[j].name) + '</span><b>' + ar(rows[j].mins) + ' د</b></div>'
+      + '<div class="sbar"><i style="width:' + Math.round(rows[j].mins / max * 100) + '%"></i></div></div>';
+  }
+  h += '</div>';
+  return h;
 }
 
 /* ================= projects / templates ================= */
@@ -794,6 +953,7 @@ function openAddChoice(){
 
 function openMore(){
   var rows = [
+    ['backup','نسخة احتياطية','صدّر كل حاجة أو رجّعها'],
     ['habits','العادات','تابع سلسلتك اليومية'],
     ['projects','المشاريع','كل مشروع ونسبة إنجازه'],
     ['templates','القوالب','مجموعة مهام بضغطة'],
@@ -812,7 +972,46 @@ function openMore(){
     var v = b.getAttribute('data-go');
     closeSheet();
     if(v === 'settings'){ setTimeout(function(){ if(window.MONEY) window.MONEY.settings(); }, 160); return; }
+    if(v === 'backup'){ setTimeout(openBackup, 160); return; }
     setTimeout(function(){ setView(v); }, 160);
+  });
+  openSheet();
+}
+
+/* ================= backup sheet ================= */
+function openBackup(){
+  var html = '<div class="grab"></div>'
+    + '<div class="shead"><h2>نسخة احتياطية</h2><button type="button" class="x-btn" data-close>إغلاق</button></div>'
+    + '<div class="slabel" style="margin-top:0">الملف فيه المهام والعادات والمشاريع والقوالب والجيم والمصاريف</div>'
+    + '<div class="acts">'
+    + '<button type="button" data-bk="exp">تصدير كل حاجة<span>ملف واحد تحفظه في الملفات أو iCloud</span></button>'
+    + '<button type="button" data-bk="imp">استيراد من ملف<span>ترجّع نسخة حفظتها قبل كده</span></button>'
+    + '</div>'
+    + '<div class="gcard" style="margin-top:12px"><h3 id="pstT">ثبات البيانات</h3><p id="pstP">بنسأل المتصفح يثبّت البيانات.</p>'
+    + '<button type="button" class="ghost-btn" id="pstB" style="margin-top:10px;width:100%">ثبّت البيانات</button></div>';
+  $panel.innerHTML = html;
+  var t = $panel.querySelector('#pstT'), p = $panel.querySelector('#pstP'), pb = $panel.querySelector('#pstB');
+  function show(state){
+    if(state === true){ t.textContent = 'البيانات مثبتة'; p.textContent = 'المتصفح قال إنه مش هيمسح بيانات التطبيق لو المساحة قلت.'; pb.style.display = 'none'; }
+    else if(state === false){ t.textContent = 'البيانات مش مثبتة'; p.textContent = 'لو مساحة المتصفح قلت ممكن يمسح بيانات التطبيق. اضغط ثبّت وجرّب تاني، وخُد نسخة كل فترة.'; pb.style.display = ''; }
+    else { t.textContent = 'ثبات البيانات'; p.textContent = 'المتصفح مش بيقول إذا كان مثبت البيانات، فخُد نسخة كل فترة.'; pb.style.display = 'none'; }
+  }
+  show(null);
+  if(navigator.storage && navigator.storage.persisted){
+    navigator.storage.persisted().then(show).catch(function(){ show(null); });
+  }
+  pb.addEventListener('click', function(){
+    if(!(navigator.storage && navigator.storage.persist)){ show(null); return; }
+    navigator.storage.persist().then(function(ok){ show(!!ok); }).catch(function(){ show(null); });
+  });
+  $panel.querySelector('.acts').addEventListener('click', function(e){
+    var b = e.target.closest('[data-bk]'); if(!b) return;
+    var k = b.getAttribute('data-bk');
+    closeSheet();
+    setTimeout(function(){
+      if(k === 'exp') doExport();
+      else document.getElementById('impFile').click();
+    }, 180);
   });
   openSheet();
 }
@@ -1073,6 +1272,23 @@ function toggleHabit(tid, cardEl){
   var t = findTask(tid);
   if(!t) return;
   var tk = todayK();
+  if(habitModeOf(t) === 'quit'){
+    var had = false;
+    for(var i=0;i<S.log.length;i++){ if(S.log[i].tid===tid && S.log[i].date===tk && S.log[i].slip) had = true; }
+    if(had){
+      S.log = S.log.filter(function(e){ return !(e.tid === tid && e.date === tk && e.slip); });
+      buildDoneSet(); save(); renderAll();
+      showToast('اتشالت، اليوم رجع نضيف', '', null, 2600);
+      return;
+    }
+    S.log.push({tid:tid, date:tk, at:Date.now(), cat:t.cat, title:t.title, slip:true});
+    buildDoneSet(); save(); renderAll();
+    showToast('متزعلش، ابدأ من تاني بكرة', 'تراجع', function(){
+      S.log = S.log.filter(function(e){ return !(e.tid === tid && e.date === tk && e.slip); });
+      buildDoneSet(); save(); renderAll();
+    }, 4200);
+    return;
+  }
   if(isDone(tid, tk)){
     undoDone(tid, tk, tk);
     renderAll();
@@ -1085,7 +1301,7 @@ function toggleHabit(tid, cardEl){
     commitDone(t, tk);
     renderAll();
     delete busy[key];
-    var st = streakOf(t);
+    var st = habitModeOf(t) === 'week' ? habitWeekStreak(t) : streakOf(t);
     showToast('خلصت النهارده · سلسلة ' + ar(st), 'تراجع', function(){
       undoDone(tid, tk, tk);
       renderAll();
@@ -1152,7 +1368,7 @@ function openAdd(task, opts){
     var k = CAT_ORDER[i], c = CATS[k];
     catChips += '<button type="button" class="cat' + (k===cat?' on':'') + '" data-cat="' + k + '" style="--c:' + c.color + ';--tint:' + c.tint + '"><i></i>' + c.name + '</button>';
   }
-  var reps = [['once','مرة واحدة'],['daily','كل يوم'],['weekly','أيام محددة'],['monthly','شهري'],['every','كل كام يوم']];
+  var reps = [['once','مرة واحدة'],['daily','كل يوم'],['weekly','أيام محددة'],['monthly','شهري'],['every','كل كام يوم'],['after','بعد الإنجاز']];
   var repChips = '';
   for(var r=0;r<reps.length;r++){
     repChips += '<button type="button" class="rep' + (repType===reps[r][0]?' on':'') + '" data-rep="' + reps[r][0] + '">' + reps[r][1] + '</button>';
@@ -1165,6 +1381,12 @@ function openAdd(task, opts){
   for(var n=1;n<=31;n++){ domOpts += '<option value="' + n + '"' + (n===+domVal?' selected':'') + '>' + ar(n) + '</option>'; }
   var everyOpts = '';
   for(var e=2;e<=14;e++){ everyOpts += '<option value="' + e + '"' + (e===+everyN?' selected':'') + '>' + ar(e) + '</option>'; }
+  var afterOpts = '';
+  for(var e2=1;e2<=14;e2++){ afterOpts += '<option value="' + e2 + '"' + (e2===(task&&task.repeat&&task.repeat.type==='after'?(task.repeat.n||1):2)?' selected':'') + '>' + ar(e2) + '</option>'; }
+  var habitKind = task ? (task.habitMode || 'daily') : 'daily';
+  var perWeek = task ? (task.perWeek || 3) : 3;
+  var perWeekOpts = '';
+  for(var pw=2;pw<=7;pw++){ perWeekOpts += '<option value="' + pw + '"' + (pw===+perWeek?' selected':'') + '>' + ar(pw) + '</option>'; }
   var projChips = '<button type="button" class="chip' + (projSel===''?' on':'') + '" data-proj="">بدون</button>';
   for(var pi=0;pi<S.projects.length;pi++){
     projChips += '<button type="button" class="chip' + (projSel===S.projects[pi].id?' on':'') + '" data-proj="' + S.projects[pi].id + '">' + esc(S.projects[pi].name) + '</button>';
@@ -1188,6 +1410,7 @@ function openAdd(task, opts){
       '<div class="grab"></div>'
     + '<div class="shead"><h2>' + heading + '</h2><button type="button" class="x-btn" data-close>إلغاء</button></div>'
     + '<input class="inp" id="fTitle" type="text" autocomplete="off" autocorrect="off" spellcheck="false" enterkeyhint="done" maxlength="120" placeholder="اكتب المهمة" value="' + esc(task?task.title:'') + '">'
+    + (!task ? '<div class="qhint">تقدر تكتب اليوم والوقت معاها: بكرة ٥ العصر كلم محمد</div>' : '')
     + '<div class="fields">'
     +   '<label class="field set" id="fDateWrap">' + ICON_CAL + '<span id="fDateLabel">' + dateLabel(date) + '</span><input type="date" id="fDate" value="' + date + '"></label>'
     +   '<label class="field' + (time?' set':'') + '" id="fTimeWrap">' + ICON_CLOCK + '<span id="fTimeLabel">' + (time?arTime(time):'وقت') + '</span>'
@@ -1200,8 +1423,18 @@ function openAdd(task, opts){
     + '<div class="days" id="fDays"' + (repType==='weekly'?'':' hidden') + '>' + dayBtns + '</div>'
     + '<div class="mrow" id="fDomRow"' + (repType==='monthly'?'':' hidden') + '><span class="ml">يوم الشهر</span><select id="fDom">' + domOpts + '</select></div>'
     + '<div class="mrow" id="fEveryRow"' + (repType==='every'?'':' hidden') + '><span class="ml">كل</span><select id="fEvery">' + everyOpts + '</select><span class="ml">يوم من آخر مرة</span></div>'
+    + '<div class="mrow" id="fAfterRow"' + (repType==='after'?'':' hidden') + '><span class="ml">كل</span><select id="fAfter">' + afterOpts + '</select><span class="ml">يوم بعد ما تخلصها</span></div>'
     + '<div class="mrow" id="fHabitRow"' + (repType==='once'?' hidden':'') + '><span class="ml">اعتبره عادة في تاب العادات</span>'
     +   '<span class="sw"><input type="checkbox" id="fHabit"' + (isHabit?' checked':'') + '><i></i></span></div>'
+    + '<div id="fHabitKindWrap"' + (repType==='once'?' hidden':'') + '>'
+    + '<div class="slabel">نوع العادة</div>'
+    + '<div class="chips" id="fHabitKind">'
+    +   '<button type="button" class="chip' + (habitKind==='daily'?' on':'') + '" data-hk="daily">كل يوم</button>'
+    +   '<button type="button" class="chip' + (habitKind==='week'?' on':'') + '" data-hk="week">مرات في الأسبوع</button>'
+    +   '<button type="button" class="chip' + (habitKind==='quit'?' on':'') + '" data-hk="quit">حاجة بتبطلها</button>'
+    + '</div>'
+    + '<div class="mrow" id="fPerWeekRow"' + (habitKind==='week'?'':' hidden') + '><span class="ml">هدف الأسبوع</span><select id="fPerWeek">' + perWeekOpts + '</select><span class="ml">مرات</span></div>'
+    + '</div>'
     + '<div class="slabel">خطوات جوه المهمة</div>'
     + '<div class="subs" id="fSubs">' + subHTML() + '</div>'
     + '<div class="addrow"><input class="inp sm" id="fSubInput" type="text" autocomplete="off" placeholder="ضيف خطوة" maxlength="80"><button type="button" class="addbtn" id="fSubAdd">+</button></div>'
@@ -1220,8 +1453,12 @@ function openAdd(task, opts){
   var $days = $panel.querySelector('#fDays');
   var $domRow = $panel.querySelector('#fDomRow');
   var $everyRow = $panel.querySelector('#fEveryRow');
+  var $afterRow = $panel.querySelector('#fAfterRow');
   var $habitRow = $panel.querySelector('#fHabitRow');
   var $habit = $panel.querySelector('#fHabit');
+  var $habitKindWrap = $panel.querySelector('#fHabitKindWrap');
+  var $perWeekRow = $panel.querySelector('#fPerWeekRow');
+  var hkSel = habitKind;
   var $subs = $panel.querySelector('#fSubs');
   var $subInput = $panel.querySelector('#fSubInput');
 
@@ -1231,8 +1468,23 @@ function openAdd(task, opts){
     $days.hidden = repSel !== 'weekly';
     $domRow.hidden = repSel !== 'monthly';
     $everyRow.hidden = repSel !== 'every';
+    $afterRow.hidden = repSel !== 'after';
     $habitRow.hidden = repSel === 'once';
+    syncHabitUI();
   }
+  function syncHabitUI(){
+    var on = repSel !== 'once' && !!($habit && $habit.checked);
+    $habitKindWrap.hidden = !on;
+    $perWeekRow.hidden = !on || hkSel !== 'week';
+    var ks = $panel.querySelectorAll('[data-hk]');
+    for(var i9=0;i9<ks.length;i9++) ks[i9].classList.toggle('on', ks[i9].getAttribute('data-hk') === hkSel);
+  }
+  $panel.querySelector('#fHabitKind').addEventListener('click', function(e){
+    var b = e.target.closest('[data-hk]'); if(!b) return;
+    hkSel = b.getAttribute('data-hk');
+    syncHabitUI();
+  });
+  if($habit) $habit.addEventListener('change', syncHabitUI);
   $panel.querySelector('#fReps').addEventListener('click', function(e){
     var b = e.target.closest('[data-rep]'); if(!b) return;
     repSel = b.getAttribute('data-rep');
@@ -1307,19 +1559,35 @@ function openAdd(task, opts){
     else if(repSel === 'weekly') rep = {type:'weekly', days: daysSel.slice().sort(function(a,b){return a-b;})};
     else if(repSel === 'monthly') rep = {type:'monthly', dom: +$panel.querySelector('#fDom').value || 1};
     else if(repSel === 'every') rep = {type:'every', n: +$panel.querySelector('#fEvery').value || 2};
+    else if(repSel === 'after') rep = {type:'after', n: +$panel.querySelector('#fAfter').value || 1};
     var habit = rep ? !!$habit.checked : false;
+    var hk = habit ? hkSel : null;
+    var pw = habit ? (+$panel.querySelector('#fPerWeek').value || 3) : 3;
+    var qInfo = null;
+    if(!editing){
+      var q = parseQuick(title);
+      if(q.hit){
+        if(q.title) title = q.title;
+        if(q.date) date2 = q.date;
+        if(q.time) time2 = q.time;
+        qInfo = q;
+      }
+    }
     S.settings.lastCat = catSel;
     var added = null;
     if(editing){
       editing.title = title; editing.date = date2; editing.time = time2; editing.cat = catSel;
-      editing.repeat = rep; editing.habit = habit; editing.sub = subs; editing.projectId = projValue || null;
-      if(!rep || repSel === 'every') editing.start = date2;
+      editing.repeat = rep; editing.habit = habit; editing.habitMode = hk; editing.perWeek = pw; editing.sub = subs; editing.projectId = projValue || null;
+      if(!rep || repSel === 'every' || repSel === 'after') editing.start = date2;
     } else {
-      added = {id:uid(), title:title, cat:catSel, time:time2, repeat:rep, date:date2, habit:habit,
+      added = {id:uid(), title:title, cat:catSel, time:time2, repeat:rep, date:date2, habit:habit, habitMode:hk, perWeek:pw,
         start:date2, createdAt:Date.now(), best:0, sub:subs, projectId:projValue || null};
       S.tasks.push(added);
     }
     save(); closeSheet(); renderAll();
+    if(qInfo){
+      showToast('اتظبطت على ' + dateLabel(date2) + (time2 ? ' · ' + arTime(time2) : ''), '', null, 3200);
+    }
     if(added && view === 'tasks'){
       var el = $list.querySelector('[data-row="' + added.id + '@' + added.date + '"]');
       if(el) el.classList.add('entering');
@@ -1356,6 +1624,44 @@ function skipOccurrence(t){
   save(); renderAll();
   showToast('اتخطت المرة دي', '', null, 2400);
 }
+/* ================= calendar (.ics) ================= */
+function icsStamp(d){
+  return d.getFullYear() + p2(d.getMonth()+1) + p2(d.getDate()) + 'T' + p2(d.getHours()) + p2(d.getMinutes()) + '00';
+}
+function icsEsc(s){
+  return String(s).replace(/\\/g,'\\\\').replace(/;/g,'\\;').replace(/,/g,'\\,').replace(/\n/g,'\\n');
+}
+function addToCalendar(task){
+  if(!task || !task.time) { showToast('المهمة ملهاش وقت', '', null, 2600); return; }
+  var p = String(task.time).split(':'), h = +p[0] || 0, mi = +p[1] || 0;
+  var d0 = dOf(task.date);
+  var start = new Date(d0.getFullYear(), d0.getMonth(), d0.getDate(), h, mi);
+  var end = new Date(start.getTime() + 30*60000);
+  var now = new Date();
+  var lines = [
+    'BEGIN:VCALENDAR','VERSION:2.0','PRODID:-//mihami//tasks//AR','CALSCALE:GREGORIAN','BEGIN:VEVENT',
+    'UID:' + task.id + '-' + task.date + '@mihami',
+    'DTSTAMP:' + icsStamp(now) + 'Z',
+    'DTSTART:' + icsStamp(start),
+    'DTEND:' + icsStamp(end),
+    'SUMMARY:' + icsEsc(task.title),
+    'DESCRIPTION:' + icsEsc((CATS[task.cat]||CATS.work).name + ' · من تطبيق مهامي'),
+    'BEGIN:VALARM','TRIGGER:-PT10M','ACTION:DISPLAY','DESCRIPTION:' + icsEsc(task.title),'END:VALARM',
+    'END:VEVENT','END:VCALENDAR'
+  ];
+  var text = lines.join('\r\n') + '\r\n';
+  try{
+    var url = URL.createObjectURL(new Blob([text], {type:'text/calendar;charset=utf-8'}));
+    var a = document.createElement('a');
+    a.href = url; a.download = 'task-' + task.date + '.ics';
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(function(){ URL.revokeObjectURL(url); }, 5000);
+    showToast('نزّل الملف، افتحه يتحط في التقويم', '', null, 3200);
+  }catch(e){
+    showToast('المتصفح مش سايبني أعمل الملف', '', null, 3000);
+  }
+}
+
 function openActions(task){
   editing = task;
   var tk = todayK();
@@ -1367,6 +1673,12 @@ function openActions(task){
   }
   if(task.repeat){
     html += '<button type="button" data-act="skip">تخطي المرة دي<span>' + fullDateLabel(nextOccur(task, task.date) || task.date) + '</span></button>';
+  }
+  if(task.time){
+    html += '<button type="button" data-act="ics">ضيف للتقويم<span>' + arTime(task.time) + ' · ' + fullDateLabel(task.date) + '</span></button>';
+  }
+  if(!task.habit){
+    html += '<button type="button" data-act="focus">ابدأ تركيز<span>جلسة مربوطة بالمهمة دي</span></button>';
   }
   html += '<button type="button" data-act="edit">تعديل</button>'
     + '<button type="button" class="danger-row" data-act="delete">حذف</button></div>';
@@ -1384,6 +1696,12 @@ function openActions(task){
       return;
     }
     if(act === 'skip'){ skipOccurrence(task); }
+    if(act === 'ics'){ addToCalendar(task); return; }
+    if(act === 'focus'){
+      timerStart(task, task.date);
+      setView('focus');
+      return;
+    }
   });
   openSheet();
 }
@@ -1442,6 +1760,12 @@ function openImportSheet(data){
           if(window.GYM && window.GYM.reload) window.GYM.reload();
         }catch(e){}
       }
+      if(data.money && (how === 'replace' || !localStorage.getItem('money.v1'))){
+        try{
+          localStorage.setItem('money.v1', JSON.stringify(data.money));
+          if(window.MONEY && window.MONEY.reload) window.MONEY.reload();
+        }catch(e){}
+      }
       buildDoneSet(); save(); renderAll();
       showToast('تم الاستيراد', '', null, 2600);
     }, 160);
@@ -1451,8 +1775,10 @@ function openImportSheet(data){
 function doExport(){
   var gymData = null;
   try{ gymData = JSON.parse(localStorage.getItem('gym.v1') || 'null'); }catch(e){}
-  var payload = {app:'mihami', v:3, exportedAt:new Date().toISOString(), tasks:S.tasks, log:S.log,
-    projects:S.projects, templates:S.templates, focusLog:S.focusLog, settings:S.settings, gym:gymData};
+  var moneyData = null;
+  try{ moneyData = JSON.parse(localStorage.getItem('money.v1') || 'null'); }catch(e){}
+  var payload = {app:'mihami', v:4, exportedAt:new Date().toISOString(), tasks:S.tasks, log:S.log,
+    projects:S.projects, templates:S.templates, focusLog:S.focusLog, settings:S.settings, gym:gymData, money:moneyData};
   var text = JSON.stringify(payload, null, 2);
   var name = 'mihami-' + todayK() + '.json';
   var file = null;
@@ -1483,7 +1809,7 @@ function startTick(){
     if(rem <= 0){
       clearInterval(tickHandle); tickHandle = null;
       S.timer.paused = true; S.timer.remain = 0;
-      logFocus(S.timer.dur || 25);
+      logFocus(S.timer.dur || 25, S.timer.tid, S.timer.date);
       save();
       if(view === 'focus') renderFocus();
       if(navigator.vibrate){ try{ navigator.vibrate([120,80,120]); }catch(e){} }
@@ -1493,9 +1819,11 @@ function startTick(){
     if(el) el.textContent = arClock(rem);
   }, 500);
 }
-function logFocus(mins){
+function logFocus(mins, tid, date){
   if(!mins || mins < 1) return;
-  S.focusLog.push({at:Date.now(), mins:Math.round(mins)});
+  var entry = {at:Date.now(), mins:Math.round(mins)};
+  if(tid){ entry.tid = tid; entry.date = date || null; }
+  S.focusLog.push(entry);
   save();
 }
 function timerStart(t, date){
@@ -1555,7 +1883,7 @@ var habitPress = bindPress($habitList, openActions);
 document.getElementById('mods').addEventListener('click', function(e){
   var b = e.target.closest('[data-mod]'); if(!b) return;
   var m = b.getAttribute('data-mod');
-  if(m === 'tasks'){ $list.scrollTop = 0; return; }
+  if(m === 'tasks'){ setView('tasks', {listOnly:true}); return; }
   if(m === 'gym'){ setView('gym'); return; }
   if(m === 'focus'){ setView('focus'); return; }
   if(m === 'habits'){ setView('habits'); return; }
@@ -1612,7 +1940,7 @@ $focusList.addEventListener('click', function(e){
   if((b = e.target.closest('[data-tdone]'))){
     if(S.timer && S.timer.startedAt){
       var mins = (Date.now() - S.timer.startedAt) / 60000;
-      logFocus(Math.min(mins, S.timer.dur || 25));
+      logFocus(Math.min(mins, S.timer.dur || 25), tid, date);
     }
     S.timer = null; save();
     var key = tid + '@' + date;
@@ -1644,7 +1972,10 @@ $habitList.addEventListener('click', function(e){
 
 $tabs.addEventListener('click', function(e){
   var b = e.target.closest('[data-view]'); if(!b) return;
-  setView(b.getAttribute('data-view'));
+  var v = b.getAttribute('data-view');
+  if(v === 'home'){ setView('tasks', {listOnly:false}); return; }
+  if(v === 'tasks'){ setView('tasks', {listOnly:true}); return; }
+  setView(v);
 });
 $fab.addEventListener('click', function(){
   var def = (window.MONEY && window.MONEY.defaultAdd) ? window.MONEY.defaultAdd() : 'task';
@@ -1653,12 +1984,25 @@ $fab.addEventListener('click', function(){
   openAddChoice();
 });
 document.getElementById('moreBtn').addEventListener('click', openMore);
+$setList.addEventListener('click', function(e){
+  var b = e.target.closest('[data-set]'); if(!b) return;
+  var k = b.getAttribute('data-set');
+  if(k === 'backup'){ openBackup(); return; }
+  if(k === 'moneyset'){ if(window.MONEY) window.MONEY.settings(); return; }
+  if(k === 'goal'){ openGoal(); return; }
+  setView(k);
+});
+if($badge) $badge.addEventListener('click', function(){ setView('stats'); });
 document.getElementById('habitAdd').addEventListener('click', function(){ openAdd(null, {habit:true}); });
 document.getElementById('projAdd').addEventListener('click', openProjectAdd);
 document.getElementById('tplAdd').addEventListener('click', openTemplateAdd);
+document.addEventListener('click', function(e){
+  if(e.target.closest('[data-mback]')) goBack();
+});
+document.addEventListener('gymhome', function(){ goBack(); });
 var backs = document.querySelectorAll('[data-back]');
 for(var bi=0;bi<backs.length;bi++){
-  backs[bi].addEventListener('click', function(){ setView('tasks'); });
+  backs[bi].addEventListener('click', function(){ goBack(); });
 }
 $projList.addEventListener('click', function(e){
   var b = e.target.closest('[data-proj]'); if(!b) return;
@@ -1704,6 +2048,9 @@ $archList.addEventListener('click', function(e){
   if(t) openAdd(t);
 });
 document.getElementById('expBtn').addEventListener('click', doExport);
+if(navigator.storage && navigator.storage.persist){
+  try{ navigator.storage.persist().catch(function(){}); }catch(e){}
+}
 document.getElementById('impBtn').addEventListener('click', function(){ document.getElementById('impFile').click(); });
 document.getElementById('impFile').addEventListener('change', function(){
   var f = this.files && this.files[0];
@@ -1731,13 +2078,27 @@ if(window.visualViewport){
 document.addEventListener('keydown', function(e){ if(e.key === 'Escape' && sheetOpen) closeSheet(); });
 
 /* ================= views ================= */
-function setView(v){
-  view = v;
-  var all = ['tasks','focus','habits','gym','money','stats','archive','projects','templates'];
-  for(var i=0;i<all.length;i++){
-    document.getElementById('v-' + all[i]).classList.toggle('on', all[i] === v);
+var viewStack = [], listOnly = false;
+function setView(v, opts){
+  opts = opts || {};
+  var prev = view;
+  if(!opts.noPush && prev !== v){
+    viewStack.push({v:prev, listOnly:listOnly});
+    if(viewStack.length > 24) viewStack.shift();
   }
-  var tabView = (v === 'gym') ? 'gym' : (v === 'money' ? 'money' : (v === 'stats' ? 'stats' : 'tasks'));
+  if(opts.listOnly !== undefined) listOnly = !!opts.listOnly;
+  view = v;
+  var all = ['tasks','focus','habits','gym','money','stats','archive','projects','templates','settings'];
+  for(var i=0;i<all.length;i++){
+    var el = document.getElementById('v-' + all[i]);
+    if(el) el.classList.toggle('on', all[i] === v);
+  }
+  var tabView;
+  if(v === 'gym') tabView = 'gym';
+  else if(v === 'money') tabView = 'money';
+  else if(v === 'settings') tabView = 'settings';
+  else if(v === 'tasks') tabView = listOnly ? 'tasks' : 'home';
+  else tabView = 'settings';
   var tabs = $tabs.querySelectorAll('.tab');
   for(var j=0;j<tabs.length;j++) tabs[j].classList.toggle('on', tabs[j].getAttribute('data-view') === tabView);
   if(v === 'focus'){ renderFocus(); if(S.timer && !S.timer.paused) startTick(); }
@@ -1746,10 +2107,43 @@ function setView(v){
   if(v === 'archive') renderArchive();
   if(v === 'projects') renderProjects();
   if(v === 'templates') renderTemplates();
+  if(v === 'settings') renderSettings();
+  document.body.classList.toggle('list-only', v === 'tasks' && listOnly);
   document.body.classList.toggle('has-fab', v === 'tasks' || v === 'money');
   document.dispatchEvent(new CustomEvent('viewchange', {detail:{view:v}}));
   var list = document.querySelector('#v-' + v + ' .list');
   if(list) list.scrollTop = 0;
+}
+function goBack(){
+  var st = viewStack.pop();
+  if(st){ setView(st.v, {noPush:true, listOnly:st.listOnly}); return; }
+  setView('tasks', {noPush:true, listOnly:false});
+}
+function renderSettings(){
+  var rows = [
+    ['stats','الإحصائيات','نسبة الإنجاز وأحسن وقت وتركيز كل مشروع'],
+    ['habits','العادات','سلسلتك وهدف الأسبوع'],
+    ['focus','التركيز','جلسة مربوطة بمهمة ومؤقت'],
+    ['projects','المشاريع','كل مشروع ونسبة إنجازه'],
+    ['templates','القوالب','مجموعة مهام بضغطة'],
+    ['archive','البحث والأرشيف','كل حاجة خلصتها أو لسه']
+  ];
+  var tools = [
+    ['backup','نسخة احتياطية','تصدير كل حاجة أو استيرادها'],
+    ['moneyset','إعدادات المصاريف','المرتب وهدف التحويش وزرار +'],
+    ['goal','هدف الأسبوع','مهام أو ساعات تركيز']
+  ];
+  var html = '<div class="set-sec"><div class="slabel" style="margin-top:0">المتابعة</div>';
+  for(var i=0;i<rows.length;i++){
+    html += '<button type="button" class="set-row" data-set="' + rows[i][0] + '"><span class="sr-t">' + rows[i][1] + '</span><span class="sr-s">' + rows[i][2] + '</span></button>';
+  }
+  html += '</div><div class="set-sec"><div class="slabel" style="margin-top:0">البيانات والتفضيلات</div>';
+  for(var j=0;j<tools.length;j++){
+    html += '<button type="button" class="set-row" data-set="' + tools[j][0] + '"><span class="sr-t">' + tools[j][1] + '</span><span class="sr-s">' + tools[j][2] + '</span></button>';
+  }
+  html += '</div><div class="set-sec"><div class="slabel" style="margin-top:0">عن التطبيق</div>'
+    + '<div class="set-note">مهامي · نسخة ٤ · شغال من غير إنترنت وبيحفظ على الجهاز.</div></div>';
+  $setList.innerHTML = html;
 }
 
 window.APP = {

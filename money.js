@@ -152,7 +152,8 @@ function render(){
   var pct = sp ? Math.min(100, Math.round(spent / sp * 100)) : 0;
   var recent = M.expenses.slice().sort(function(a,b){ return (b.at||0) - (a.at||0); }).slice(0, 6);
   var html = '<div class="gym-head"><h1>المصاريف</h1><span class="badge">'
-    + MONTHS[new Date().getMonth()] + ' ' + ar(new Date().getFullYear()) + '</span></div><div class="gym-body">';
+    + MONTHS[new Date().getMonth()] + ' ' + ar(new Date().getFullYear()) + '</span>'
+    + '<button class="icon-btn back" data-mback aria-label="رجوع"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M9.4 5.6 15.8 12l-6.4 6.4"/></svg></button></div><div class="gym-body">';
 
   html += '<div class="money-hero">'
     + '<div class="mh-top"><span class="k">فاضل من الشهر</span><span class="v">' + money(rem) + '</span></div>'

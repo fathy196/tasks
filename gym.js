@@ -103,7 +103,8 @@ function lastBody(){
   return G.body.slice().sort(function(a,b){ return b.at - a.at; })[0];
 }
 function homeHTML(){
-  var html = '<div class="gym-head"><h1>الجيم</h1><span class="sub">' + ar(weekSessions()) + ' تمرين آخر ٧ أيام</span></div><div class="gym-body">';
+  var html = '<div class="gym-head"><h1>الجيم</h1><span class="sub">' + ar(weekSessions()) + ' تمرين آخر ٧ أيام</span>'
+    + '<button class="icon-btn back" data-g="home" aria-label="رجوع"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M9.4 5.6 15.8 12l-6.4 6.4"/></svg></button></div><div class="gym-body">';
 
   if(G.active){
     html += '<div class="gcard"><h3>في تمرين شغال</h3><p>' + esc(G.active.name) + ' · بدأت ' + ar(new Date(G.active.startedAt).getHours()) + ':' + ar(p2(new Date(G.active.startedAt).getMinutes())) + '</p>'
@@ -147,6 +148,30 @@ function ensureSet(e){
   if(!e.sets.length) e.sets.push({w:'', r:'', done:false});
   return e;
 }
+function lastPerf(exId){
+  var found = null;
+  G.sessions.forEach(function(s){
+    (s.entries || []).forEach(function(e){
+      if(e.exId !== exId) return;
+      var at = s.startedAt || 0;
+      if(found && at <= found.at) return;
+      var pick = null;
+      for(var i=e.sets.length-1;i>=0;i--){ if(e.sets[i].w || e.sets[i].r){ pick = e.sets[i]; break; } }
+      if(!pick) return;
+      found = {at:at, w:pick.w, r:pick.r};
+    });
+  });
+  return found;
+}
+function lastLine(exId){
+  var p = lastPerf(exId);
+  if(!p) return '<div class="ex-last">أول مرة</div>';
+  var w = String(p.w || '').trim(), r = String(p.r || '').trim();
+  if(!w && !r) return '<div class="ex-last">أول مرة</div>';
+  var txt = w ? (ar(w) + ' كجم') : '';
+  if(r) txt += (txt ? ' × ' : '') + ar(r) + ' عدة';
+  return '<div class="ex-last">آخر مرة ' + txt + '</div>';
+}
 function sessionHTML(){
   var a = G.active;
   var total = 0, done = 0;
@@ -155,7 +180,7 @@ function sessionHTML(){
     + '<span class="elapsed" id="elapsed">٠٠:٠٠</span>'
     + '<button class="ghost" data-g="finish">خلص</button></div>'
     + '<div class="gym-body">'
-    + '<div class="gcard"><h3>' + ar(done) + ' من ' + ar(total) + ' سِت</h3><p>كل سِت خلصتها بتحسب راحة ' + ar(Math.round(G.rest/60*10)/10) + ' دقيقة.</p></div>';
+    + '<div class="gcard"><h3 id="sessCount">' + ar(done) + ' من ' + ar(total) + ' سِت</h3><p id="sessVol">' + volumeText() + '</p></div>';
 
   if(!a.entries.length){
     html += '<div class="gcard"><p>مفيش تمارين في التمرين ده. ضيف أول تمرين.</p></div>';
@@ -165,7 +190,9 @@ function sessionHTML(){
     ensureSet(e);
     html += '<div class="ex" data-ex="' + e.exId + '"><div class="ex-top">'
       + '<div class="ex-n">' + esc(exName(e.exId)) + '</div>'
-      + '<button class="ex-h" data-hist="' + e.exId + '">السجل</button></div><div class="sets">';
+      + '<button class="ex-h" data-hist="' + e.exId + '">السجل</button></div>'
+      + lastLine(e.exId)
+      + '<div class="sets">';
     for(var k=0;k<e.sets.length;k++){
       var s = e.sets[k];
       html += '<div class="set' + (s.done ? ' on' : '') + '" data-si="' + k + '">'
@@ -228,7 +255,7 @@ function finishSession(){
   G.active = null;
   ui.view = 'home';
   save(); stopRest(); stopElapsed(); render();
-  toast(entries.length ? 'اتسجل التمرين' : 'التمرين اتلغى');
+  toast(entries.length ? ('اتسجل التمرين · ' + ar(Math.round(sessionVolume(G.sessions[G.sessions.length-1]))) + ' كجم') : 'التمرين اتلغى');
 }
 
 /* ---------- rest + elapsed ---------- */
@@ -287,23 +314,74 @@ function exHistory(exId){
   rows.sort(function(a,b){ return a.at - b.at; });
   return rows;
 }
+function setNums(st){
+  var w = parseFloat(String(st.w).replace(',', '.')) || 0;
+  var r = parseFloat(st.r) || 0;
+  return {w:w, r:r};
+}
+function e1rm(st){
+  var n = setNums(st);
+  if(!n.w || !n.r) return 0;
+  return Math.round(n.w * (1 + n.r/30) * 10) / 10;
+}
+function entryVolume(e){
+  var v = 0;
+  (e.sets || []).forEach(function(st){ var n = setNums(st); v += n.w * n.r; });
+  return v;
+}
+function sessionVolume(s){
+  var v = 0;
+  (s.entries || []).forEach(function(e){ v += entryVolume(e); });
+  return v;
+}
+function volumeText(){
+  return 'كل سِت خلصتها بتحسب راحة ' + ar(Math.round(G.rest/60*10)/10) + ' دقيقة · حجم التمرين ' + ar(Math.round(activeVolume())) + ' كجم';
+}
+function activeVolume(){
+  if(!G.active) return 0;
+  var v = 0;
+  (G.active.entries || []).forEach(function(e){ v += entryVolume(e); });
+  return v;
+}
+function exercisePRs(exId){
+  var bestW = 0, bestE = 0, vol = 0;
+  G.sessions.forEach(function(s){
+    (s.entries || []).forEach(function(e){
+      if(e.exId !== exId) return;
+      (e.sets || []).forEach(function(st){
+        var n = setNums(st);
+        if(n.w > bestW) bestW = n.w;
+        var est = e1rm(st);
+        if(est > bestE) bestE = est;
+      });
+      vol = Math.max(vol, entryVolume(e));
+    });
+  });
+  return {bestW:bestW, bestE:bestE, bestVol:vol};
+}
 function exHTML(){
   var id = ui.exId, name = exName(id);
   var rows = exHistory(id);
-  var html = '<div class="gym-head"><h1>' + esc(name) + '</h1><button class="ghost" data-g="back">رجوع</button></div><div class="gym-body">';
+  var html = '<div class="gym-head"><h1>' + esc(name) + '</h1><button class="icon-btn back" data-g="back" aria-label="رجوع"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M9.4 5.6 15.8 12l-6.4 6.4"/></svg></button></div><div class="gym-body">';
   if(!rows.length){
     html += '<div class="gcard"><h3>لسه مسجلتش ' + esc(name) + '</h3><p>أول ما تعمله في تمرين هيظهر هنا مع تطور الوزن.</p></div>';
   } else {
     var bests = rows.map(function(r){ return r.best; });
     var top = Math.max.apply(null, bests);
+    var prs = exercisePRs(id);
     html += '<div class="gcard"><h3>أعلى وزن: ' + ar(top) + ' كجم</h3>'
       + '<div class="chart">' + chart(bests) + '</div>'
       + '<div class="cl"><span>' + ar(rows.length) + ' مرة</span><span>آخر ' + ar(rows.length) + ' تمرين</span></div></div>';
+    html += '<div class="gcard"><h3>أرقامك في ' + esc(name) + '</h3>'
+      + '<div class="hist-row"><b>أعلى وزن</b><span>' + ar(prs.bestW) + ' كجم</span></div>'
+      + '<div class="hist-row"><b>أقصى وزن تقديري (١ عدة)</b><span>' + ar(prs.bestE) + ' كجم</span></div>'
+      + '<div class="hist-row"><b>أكبر حجم في تمرين</b><span>' + ar(Math.round(prs.bestVol)) + ' كجم</span></div>'
+      + '</div>';
     html += '<div class="gcard"><h3>التفاصيل</h3>';
     for(var i=rows.length-1;i>=0;i--){
       var r = rows[i], d = new Date(r.at);
       var txt = r.sets.map(function(st){ return ar(st.w || '٠') + '×' + ar(st.r || '٠'); }).join(' · ');
-      html += '<div class="hist-row"><b>' + txt + '</b><span>' + ar(d.getDate()) + ' ' + MONTHS[d.getMonth()] + '</span></div>';
+      html += '<div class="hist-row"><b>' + txt + '</b><span>' + ar(Math.round(r.vol)) + ' كجم · ' + ar(d.getDate()) + ' ' + MONTHS[d.getMonth()] + '</span></div>';
     }
     html += '</div>';
   }
@@ -316,7 +394,7 @@ function bodyHTML(){
   var list = G.body.slice().sort(function(a,b){ return b.at - a.at; });
   var html = '<div class="gym-head"><h1>الوزن</h1>'
     + '<button class="icon-btn" data-g="bodyadd" aria-label="سجّل"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg></button>'
-    + '<button class="ghost" data-g="back">رجوع</button></div><div class="gym-body">';
+    + '<button class="icon-btn back" data-g="back" aria-label="رجوع"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M9.4 5.6 15.8 12l-6.4 6.4"/></svg></button></div><div class="gym-body">';
   if(!list.length){
     html += '<div class="gcard"><h3>لسه مفيش قياسات</h3><p>سجّل وزنك كل فترة وشوف التغيير في رسمة واحدة.</p></div>';
   } else {
@@ -419,6 +497,7 @@ $root.addEventListener('click', function(e){
     if(g === 'resume'){ ui.view = 'session'; render(); return; }
     if(g === 'finish'){ finishSession(); return; }
     if(g === 'back'){ ui.view = 'home'; render(); return; }
+    if(g === 'home'){ document.dispatchEvent(new CustomEvent('gymhome')); return; }
     if(g === 'body'){ ui.view = 'body'; render(); return; }
     if(g === 'bodyadd'){ openBodySheet(); return; }
     if(g === 'addex'){ openExPicker(); return; }
@@ -457,7 +536,16 @@ $root.addEventListener('click', function(e){
         startRest(G.rest);
       }
     });
-    save(); return;
+    save();
+    var vEl = document.getElementById('sessVol');
+    if(vEl) vEl.textContent = volumeText();
+    var cEl = document.getElementById('sessCount');
+    if(cEl){
+      var tot = 0, dn = 0;
+      G.active.entries.forEach(function(x){ tot += x.sets.length; x.sets.forEach(function(st){ if(st.done) dn++; }); });
+      cEl.textContent = ar(dn) + ' من ' + ar(tot) + ' سِت';
+    }
+    return;
   }
   if((b = e.target.closest('[data-rest]'))){
     if(b.getAttribute('data-rest') === 'skip'){ stopRest(); return; }
